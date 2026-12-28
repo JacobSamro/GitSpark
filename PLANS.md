@@ -3,6 +3,18 @@
 Working list of follow-ups agreed with the user. Not a release changelog —
 items move here until they are implemented, then they land in `CHANGELOG.md`.
 
+## Goals
+
+The through-line for every item on this list is:
+
+- **Faster** — more responsive UI, no work that blocks the frame thread.
+- **Leaner** — lower memory consumption.
+- **Better UX** — closer to the GitHub Desktop workflow and visual language.
+
+When several solutions are possible, prefer the one that advances these three
+goals. GitHub Desktop is the reference for behaviour and visual language, not
+something to copy blindly: port the intent, not the implementation.
+
 ## Workflow
 
 - `master` is the stable line of the fork. **Do not push directly to it.**
@@ -92,7 +104,9 @@ menu), and Windows/Linux primary shortcuts now use `Ctrl` instead of `Win`.
 Remaining polish:
 - decide how much of GitHub Desktop's menu layout to mirror item by item
   (e.g. `Find` in Edit, `Worktrees` in View);
-- keyboard navigation of the top-level menu bar (Alt/arrows);
+- keyboard navigation of the top-level menu bar (Alt/arrows, Home/End,
+  Enter/Space, Escape; focus returns to the invoking control), as part of
+  the app-wide keyboard work in 13.3;
 - check Windows snap/taskbar behaviour of the frameless window;
 - decide whether Linux should also use client-side window controls (currently
   it keeps the window manager's frame and only adds the menu row).
@@ -106,6 +120,11 @@ popover; GitSpark's gear used to open Global Settings instead, which is the
 wrong action. Settings now live in `File ▸ Options`; the gear is temporarily
 omitted. Next: port GitHub Desktop's "Configure commit options" popover and
 put the gear back there.
+
+The popover must also be fully keyboard-operable: the gear is reachable by
+Tab, Enter/Space/ArrowDown opens the popover, focus moves into it, its options
+are navigable with the arrow keys, Escape closes it and focus returns to the
+gear. See 13.3.
 
 ## 5. Progress bar on the Fetch origin button
 
@@ -151,6 +170,11 @@ current fixed network-dropdown width. Reuse the existing network dropdown
 behaviour and verify the split button in both the unpublished and published
 states.
 
+Both halves must be reachable and operable from the keyboard. Opening the
+dropdown moves focus into it, arrow keys/Enter choose an item, Escape closes
+it and returns focus to the button. The overlay and focus behaviour is part
+of 13.3.
+
 ## 9. Current Worktree dropdown covers the panel splitter
 
 **Status:** Open
@@ -161,3 +185,316 @@ instead of behind it. Check the overlay z-order and hit-testing against the
 splitter, and make the dropdown render above the splitter (or temporarily
 disable the splitter while the picker is open) without breaking window
 resizing or dropdown dismissal.
+
+Keyboard access is part of the same fix: opening the dropdown moves focus into
+it, Escape closes it and returns focus to the Current Worktree control, and
+the splitter must not intercept keys or paint over focused content. See 13.3.
+
+## 10. Switch Branch dialog should match GitHub Desktop styling and button order
+
+**Status:** Open
+
+In GitHub Desktop the two choices in the Switch Branch dialog ("Leave my
+changes…" / "Bring my changes…") sit flush in one shared bordered group, with
+a single divider between them. In GitSpark each option is its own rounded card
+with a 6px gap, which looks looser than the reference.
+
+Make the options a single "слипшийся" group: one outer border, no per-row
+gap, rows touching and separated only by a divider, with the selected row still
+marked by its accent border/highlight. Check both the dark and light themes in
+the native app against GitHub Desktop.
+
+Also swap the dialog's footer buttons on Windows/Linux to match GitHub Desktop:
+the primary `Switch Branch` button goes on the left and `Cancel` on the right
+(currently GitSpark renders `Cancel` first, then the primary action). On macOS
+GitHub Desktop keeps `Cancel` first, then the primary button.
+
+Relevant code: `render_stash_and_switch_dialog` in
+`src/ui/app/change_dialogs.rs` (the `.gap(theme::z(6.0))`, the two
+`render_branch_switch_option` children, and the footer `h_flex` that renders
+`stash-cancel` before `stash-switch`) and `render_branch_switch_option` in
+`src/ui/app/helpers.rs` (per-row `rounded`, `border_1`, background and hover).
+
+GitHub Desktop reference (`development`):
+
+- The two options are one `VerticalSegmentedControl` — a `fieldset` with a
+  single radio group — not two independent cards. "Joined" is CSS: each item
+  has one border with `border-bottom: 0`, and only `:last-child` gets its
+  bottom border; top radii only on `:first-child`, bottom radii only on
+  `:last-child`. See
+  [vertical-segmented-control.scss](https://github.com/desktop/desktop/blob/development/app/styles/ui/_vertical-segmented-control.scss#L19-L34)
+  and the markup in
+  [stash-and-switch-branch-dialog.tsx](https://github.com/desktop/desktop/blob/development/app/src/ui/stash-changes/stash-and-switch-branch-dialog.tsx#L98-L124).
+- Each item is title (semibold, ellipsis) + description (secondary colour);
+  the radio is top-aligned with the title. Hover/focus only changes the
+  background; there is no separate selected-row accent border in GD.
+- Width is 450px in
+  [_stash-changes.scss](https://github.com/desktop/desktop/blob/development/app/styles/ui/dialogs/_stash-changes.scss#L3-L5).
+  GD's dialog has no "Files affected" list at all — that list is a GitSpark
+  addition, so decide explicitly whether to keep it.
+- When **Leave** is selected and the branch already has an associated stash,
+  GD first asks whether to overwrite it
+  ([L82-L96](https://github.com/desktop/desktop/blob/development/app/src/ui/stash-changes/stash-and-switch-branch-dialog.tsx#L82-L96)).
+- Footer order is platform-specific: primary (OK) first on Windows/Linux,
+  Cancel first on macOS
+  ([ok-cancel-button-group.tsx](https://github.com/desktop/desktop/blob/development/app/src/ui/dialog/ok-cancel-button-group.tsx#L175-L192)).
+  So swap the order on Windows/Linux but keep Cancel first on macOS.
+- While stashing, GD shows a loading state and disables the dialog, closing it
+  in `finally`
+  ([L57-L79](https://github.com/desktop/desktop/blob/development/app/src/ui/stash-changes/stash-and-switch-branch-dialog.tsx#L57-L79)).
+  Double-clicking an option submits the dialog.
+- Title is "Switch branch" on non-macOS and "Switch Branch" on macOS.
+
+Keyboard and focus behaviour is part of the same pass: give the radio group a
+single tab stop with arrow-key movement, keep Tab focus inside the modal,
+Escape cancels, focus returns to the control that opened the dialog, and
+keyboard activation of both options and footer buttons matches the mouse
+path. See 13.3.
+
+## 11. "Bring my changes" branch switch can look like the button does nothing
+
+**Status:** Open
+
+Repro: in a repo with modified tracked files, open the Switch Branch dialog,
+pick **Bring my changes to master**, and click **Switch Branch**. The dialog
+closes and immediately comes back, the branch does not change, and the only
+feedback is the status-bar line `Branch switch needs a clean working tree.`
+
+Cause: `switch_branch_with_changes` runs a plain `git switch master`. When a
+local file also differs between branches (for example `PLANS.md` after editing
+it against a different `master` copy), git refuses with *Your local changes …
+would be overwritten by checkout*. That error matches
+`branch_switch_needs_stash`, so the `AppEvent::BranchSwitched` error handler
+sets `ActiveDialog::StashAndSwitch` again — the same dialog the user just
+confirmed reopens, which reads as a dead button.
+
+Fix the bring-changes flow: stash → switch → re-apply (pop) the stash, and
+restore it if the switch fails, instead of attempting a bare `git switch`.
+Surface failures in the dialog (or at least a visible error) rather than
+silently reopening it; the same applies when `git stash push -u` fails in the
+**Leave my changes** path, where the dialog closes and the error only reaches
+the status bar.
+
+On failure, keep focus inside the dialog, show the error there, and move focus
+to it or announce it so keyboard and screen-reader users notice it instead of
+the dialog silently closing or reopening.
+
+Relevant code: `switch_branch_with_changes` and `stash_and_switch_branch` in
+`src/ui/app/operations.rs`, the `BranchSwitched(Err(..))` arm in
+`process_events`, `branch_switch_needs_stash` in `src/ui/app/helpers.rs`, and
+the `Switch Branch` button in `render_stash_and_switch_dialog`
+(`src/ui/app/change_dialogs.rs`).
+
+GitHub Desktop reference (`development`):
+
+- The flow is driven by an explicit `UncommittedChangesStrategy`:
+  `AskForConfirmation` (show this dialog), `StashOnCurrentBranch` (Leave),
+  `MoveToNewBranch` (Bring). A dialog that already has the user's choice
+  passes the strategy explicitly and skips the prompt. See
+  [uncommitted-changes-strategy.ts](https://github.com/desktop/desktop/blob/development/app/src/models/uncommitted-changes-strategy.ts)
+  and
+  [app-store.ts](https://github.com/desktop/desktop/blob/development/app/src/lib/stores/app-store.ts#L5219-L5401).
+- **Leave** (`checkoutAndLeaveChanges`): create a stash for the current branch,
+  drop the previous associated stash, then check out.
+- **Bring** (`checkoutAndBringChanges`): first try a plain checkout. Only if
+  it fails with the specific "local changes would be overwritten" error, create
+  a stash entry, check out, then `popStashEntry`. If creating the stash fails,
+  surface the original checkout error. This is the behaviour item 11 needs.
+- If the target branch is already checked out in another worktree, GD switches
+  to that worktree instead of trying to check it out here, and asks to remove
+  a prunable worktree
+  ([app-store.ts](https://github.com/desktop/desktop/blob/development/app/src/lib/stores/app-store.ts#L5248-L5267)).
+  Relevant because GitSpark already has worktrees and multiple tabs.
+- On detached HEAD / unborn / protected branch GD forces `MoveToNewBranch`
+  instead of asking.
+- Checkout failures are surfaced as a `CheckoutError` with a retry action; the
+  repository is refreshed on both success and failure, and checkout reports
+  progress via `git checkout --progress`
+  ([checkout.ts](https://github.com/desktop/desktop/blob/development/app/src/lib/git/checkout.ts#L105-L149)).
+- Stash creation passes the untracked-file list explicitly rather than using a
+  blanket flag
+  ([compute](https://github.com/desktop/desktop/blob/development/app/src/lib/stores/app-store.ts#L11095-L11101),
+  [git/stash.ts](https://github.com/desktop/desktop/blob/development/app/src/lib/git/stash.ts)).
+
+## 12. Measure GitSpark against GitHub Desktop
+
+**Status:** In progress
+
+Set up repeatable measurements for the three goals (faster, leaner, better UX)
+and compare them with the installed GitHub Desktop on the same machine.
+
+Added under `perf/`:
+- `measure-gitspark.mjs` — launches a fresh, isolated release instance with the
+  automation channel and records: spawn → automation ready, first render, first
+  ping, open repository, working-set/private memory idle/after open/after
+  actions, snapshot cost, `select_tab` / `select_change` command RTT,
+  `refresh_repo` completion, and (with `GITSPARK_TRACE_GIT=1`) git call count /
+  MAIN-thread time. Results go to `perf/results/` (git-ignored).
+- `measure-desktop.ps1` — samples GitHub Desktop's process totals and parses
+  its recent production-log git timings.
+- `process-metrics.ps1` — sums memory/CPU across processes (`-Name
+  GitHubDesktop` for Electron, `-ProcessId` for a spawned GitSpark).
+- `README.md` — protocol, caveats and what each metric means.
+- `BASELINE.md` — the first curated baseline (2026-12-25, this machine).
+
+First baseline (2026-12-25, GitSpark repo, release build, 3 runs):
+- startup → automation ready 257 ms, first render 270.6 ms, open repo 2414.9 ms;
+- memory after open 92.6 MB private / 50.2 MB working set (one process);
+- traced run: 75 git calls, **0 on MAIN**, 3.7 s total;
+- GitHub Desktop fresh profile with one repo (5 processes): 455.9 MB working
+  set / 341.1 MB private after ~10 s; window visible ~856 ms (single run);
+- old long-lived GD instance: 579.8 / 553.9 MB — memory grows with uptime;
+- default snapshot automation: 557–658 ms per command; with `lean: true`:
+  34–35 ms including the 32 ms poll, so UI-thread handling is a few ms.
+
+Done:
+- opt-in `GITSPARK_TRACE_STARTUP=1` logs the first render of the app view;
+- `select_tab` / `select_change` accept `lean: true` (skip snapshot) for
+  latency measurements;
+- a controlled GD run was taken by swapping its app-data profile (old profile
+  restored afterwards); `--user-data-dir` does not isolate it.
+
+Open gaps:
+- a real frame metric: first render is still not "first frame presented";
+  frame intervals / input-to-photon are not measured;
+- the GD profile swap is manual and destructive until restored; a guarded script
+  would make it repeatable;
+- add a `ping` baseline so the 32 ms poll can be subtracted from lean timings;
+- measure a small and a large repository, not only the GitSpark repo;
+- GitHub Desktop's production logs only contain git operations over 1 s and
+  occasional `[Timing]` action lines, so they are a qualitative cross-check,
+  not a latency distribution.
+
+## 13. GitHub Desktop-style commit, diff and keyboard interactions
+
+**Status:** Open
+
+Follow-ups for the commit-message and diff surfaces, plus app-wide keyboard
+navigation. Use GitHub Desktop as the behavioural and visual reference where
+it is sound, and platform accessibility conventions as the baseline.
+
+### 13.1 Show the committer's avatar in the commit message block
+
+Add the avatar of the person making the commit to the commit message block,
+as GitHub Desktop does. The avatar must correspond to the committer (not a
+generic placeholder or the repository owner) and update when the active
+committer or repository changes. Check the layout in both themes and keep a
+stable automation ID for the avatar.
+
+### 13.2 Line- and block-level discard actions in the diff
+
+**Status:** Open — discuss the interaction before implementing.
+
+Allow selecting a specific line or a block of changed lines in the diff and
+invoke Discard actions from its right-click context menu, as in GitHub
+Desktop. Offer `Discard added line`, `Discard added lines`,
+`Discard modified line`, and `Discard modified lines` as appropriate for the
+selection: an added line, a modified line, a block of additions, a block of
+modifications, or a mixed block containing both deletions and additions.
+Define selection semantics, the exact menu labels for each case, how partial
+hunks are applied to the index/working tree without touching unselected
+changes, confirmation/undo behaviour, and keyboard access to the same
+actions. Keyboard activation of these actions is part of 13.3.
+
+### 13.3 Keyboard navigation and visible focus across the whole app
+
+**Status:** Open — audit and interaction design before implementation.
+
+Make every part of GitSpark operable without a mouse, not only the diff.
+Agree on one keyboard and focus model first, then implement it through shared
+primitives instead of per-screen handlers. Use platform desktop conventions
+and established accessibility guidance as the acceptance bar: every
+interactive control is reachable and operable, focus is always visible and
+predictable, and there are no keyboard traps.
+
+Audit first:
+- Inventory every interactive surface: title and menu bar, repository tabs,
+  toolbar, sidebar tabs and filter, changes/history lists, commit form and
+  gear options, diff and its centre gutter/selection controls, dialogs,
+  dropdowns/popovers/context menus, resizable splitters, status bar and
+  update controls, window controls, settings, and the add/clone/create-repo
+  flows.
+- Run a keyboard-only pass through every core flow on each supported OS and
+  record missing tab stops, invisible or obscured focus, traps, mouse-only
+  hover actions, and overlays that do not restore focus.
+
+Required behaviour:
+- Tab order follows visual and reading order within each pane. Composite
+  controls use roving focus so Tab does not step through every row; disabled
+  controls are skipped. Tab/Shift+Tab cannot leave a modal dialog.
+- Every focused control has a clearly visible focus indicator built from
+  theme tokens, with sufficient contrast, and in both theme families and
+  light/dark appearance it must remain visible against hover, active and
+  selected states. It must not be clipped by a scroll container or covered by
+  an overlay/splitter. The focused item scrolls into view.
+- Focus survives re-renders, async updates, virtualization and tab/repo
+  switches. If the focused element disappears, focus moves to a predictable
+  logical neighbour instead of being lost.
+- Standard keys work as expected: Enter/Space activate buttons, checkboxes,
+  switches and toggles; arrows and Home/End move within menus, tabs, radio
+  groups and lists; PageUp/PageDown scroll lists; Escape dismisses the
+  topmost overlay. Shortcuts use platform modifiers (Ctrl on Windows/Linux,
+  Cmd on macOS) and are discoverable in menus.
+- Opening a menu, popover, dropdown or context menu moves focus into it;
+  arrows/Home/End navigate, Enter activates, Escape closes and focus returns
+  to the invoking control. Nested overlays close topmost first. The context
+  menu can be opened from the focused element with the platform's
+  context-menu gesture (Menu key or Shift+F10 where applicable) and anchors
+  to that element; it exposes the same actions as right-click.
+- Dialogs put initial focus on the first meaningful control, keep background
+  content out of the tab order, and return focus to the trigger on
+  close/cancel/Escape. Errors and status changes are focusable or announced
+  so keyboard and screen-reader users notice them; background success or
+  failure never drops focus.
+- The custom menu bar is usable from the keyboard (Alt/F10 where standard,
+  then arrows, Home/End, Enter/Space and Escape). Repository tabs, toolbar,
+  sidebar, commit form, diff and status bar are reachable in a predictable
+  order, with a documented shortcut (for example F6) to move between major
+  regions. Resizable splitters are focusable and adjustable from the
+  keyboard.
+- Text inputs retain native editing, navigation, selection, copy/paste and
+  IME behaviour. App shortcuts do not fire while typing or composing.
+- Returning to the window, switching tabs/repositories, or dismissing an
+  overlay restores focus to the last relevant control; timers and background
+  updates never steal focus.
+- Expose role, name, state/value and focus/selection through native
+  accessibility APIs (UI Automation on Windows, the macOS accessibility
+  APIs, AT-SPI on Linux) so keyboard focus and assistive technology agree.
+
+Diff-specific requirements:
+- Diff content is one region of this model. It has a visible focus indicator
+  on the focused line or block, distinct from change selection; arrows,
+  PageUp/PageDown, Home/End and Ctrl+Home/End move focus and keep it scrolled
+  into view. Space/Enter toggles the focused change in line with 13.4, and
+  the context-menu gesture opens the discard actions for the focused line or
+  block in line with 13.2.
+- After a discard or any diff refresh, focus lands on the nearest remaining
+  line/block with a consistent selection instead of disappearing. The centre
+  selection controls in split view are reachable and operable from the
+  keyboard and never become mouse-only.
+
+Implementation and verification:
+- Extract/reuse shared focus-ring, roving-focus/list, menu/overlay and
+  dialog-focus primitives following the design-system and composition rules
+  in AGENTS.md; do not add per-screen keyboard hacks to `app.rs`. Keep stable
+  IDs and expose focus state to the automation snapshot.
+- Acceptance is a keyboard-only walkthrough of all core flows on each
+  supported OS and both theme families, with no unreachable control,
+  invisible/clipped/obscured focus, trap, lost focus after a state change,
+  or mouse-only action. Spot-check the same flows with a native screen
+  reader and document intentional shortcuts.
+
+### 13.4 Split diff: selection controls and block selection at the centre
+
+**Status:** Open — discuss the interaction before implementing.
+
+Match GitHub Desktop's split diff layout. GitSpark currently shows selection
+checkboxes for changes on the left and in the middle; GitHub Desktop shows a
+single selection control only in the centre gutter for both columns, so the
+control for left-hand changes appears on their right, at the middle. Move the
+selection controls accordingly and make the centre area usable to select a
+whole block of changes, not just individual lines. Preserve the existing
+discard context-menu wiring and check alignment in both themes.
+
+The centre controls must also be reachable and operable from the keyboard,
+with visible focus and block selection, as part of 13.3.
