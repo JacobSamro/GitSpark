@@ -126,49 +126,11 @@ pub(super) fn render_active_dialog(
         )
 }
 
-pub(super) fn render_network_dropdown_overlay(
+pub(super) fn render_network_dropdown_panel(
     app: &GitSparkApp,
+    bottom_rounded: bool,
     cx: &mut Context<GitSparkApp>,
 ) -> Div {
-    let backdrop = div()
-        .id("network-dropdown-backdrop")
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .on_click(cx.listener(|app, _evt, _win, cx| {
-            app.nav.show_network_dropdown = false;
-            cx.stop_propagation();
-            cx.notify();
-        }));
-
-    let panel = render_network_dropdown(app, cx)
-        .id("network-dropdown-panel")
-        .on_click(|_evt, _win, cx| cx.stop_propagation());
-
-    // Position using h_flex: spacer pushes panel to align under the network section
-    let positioned = h_flex()
-        .absolute()
-        .top(theme::z(theme::TOOLBAR_HEIGHT))
-        .left_0()
-        .w_full()
-        .child(
-            div()
-                .flex_none()
-                .w(px(crate::ui::toolbar::network_dropdown_left_offset())),
-        )
-        .child(panel);
-
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .child(backdrop)
-        .child(positioned)
-}
-
-fn render_network_dropdown(app: &GitSparkApp, cx: &mut Context<GitSparkApp>) -> Div {
     let snapshot = app.repo.snapshot.as_ref();
     let remote_name = snapshot
         .and_then(|s| s.repo.remote_name.as_deref())
@@ -182,8 +144,11 @@ fn render_network_dropdown(app: &GitSparkApp, cx: &mut Context<GitSparkApp>) -> 
         .bg(theme::panel_bg())
         .border_1()
         .border_color(theme::toolbar_button_border())
-        .rounded_b(theme::z(theme::CORNER_RADIUS))
+        .when(bottom_rounded, |style| {
+            style.rounded_b(theme::z(theme::CORNER_RADIUS))
+        })
         .shadow_lg()
+        .overflow_hidden()
         .child(
             h_flex()
                 .id("net-fetch")

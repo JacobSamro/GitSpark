@@ -433,6 +433,33 @@ pub struct AppSettings {
     /// or "github-desktop". Orthogonal to `appearance`.
     #[serde(default)]
     pub theme_family: Option<String>,
+    /// How the repository switcher is presented: "tabs" (the GitSpark tab
+    /// strip) or "github-desktop" (the four-block toolbar).
+    #[serde(default)]
+    pub repository_display: Option<String>,
+    /// How toolbar dropdowns are sized: "compact" (the existing capped
+    /// panels) or "github-desktop" (full-height foldouts for repository,
+    /// worktree and branch; the network menu stays content-sized).
+    #[serde(default)]
+    pub menu_display: Option<String>,
+    /// Backdrop behind an open toolbar menu: "off" (transparent) or
+    /// "github-desktop" (the same dim used by GitHub Desktop foldouts).
+    #[serde(default)]
+    pub menu_backdrop: Option<String>,
+    /// Stored sidebar width, shared by the Tabs and GitHub Desktop layouts.
+    /// `None` means the GitHub Desktop default of 250px. The old name is kept
+    /// as an alias so widths saved by an earlier build still load.
+    #[serde(default, alias = "gd_sidebar_width")]
+    pub sidebar_width: Option<f32>,
+    /// Stored widths for GitHub Desktop's right toolbar blocks. `None` means
+    /// 230px. Values are re-constrained against the window on every render;
+    /// keeping the requested value lets a width return when the window grows.
+    #[serde(default)]
+    pub gd_worktree_width: Option<f32>,
+    #[serde(default)]
+    pub gd_branch_width: Option<f32>,
+    #[serde(default)]
+    pub gd_network_width: Option<f32>,
     /// Repositories open as tabs, in strip order.
     ///
     /// Distinct from `recent_repos`, which is a history of everything ever
@@ -466,6 +493,13 @@ impl Default for AppSettings {
             default_branch: None,
             appearance: None,
             theme_family: None,
+            repository_display: None,
+            menu_display: None,
+            menu_backdrop: None,
+            sidebar_width: None,
+            gd_worktree_width: None,
+            gd_branch_width: None,
+            gd_network_width: None,
             open_repos: Vec::new(),
             active_repo: None,
             tab_size: None,

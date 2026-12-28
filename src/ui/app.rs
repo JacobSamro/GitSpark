@@ -39,8 +39,8 @@ use crate::ui::settings_modal::{self, SettingsField, SettingsModalState};
 use crate::ui::stash_file_list::render_stash_file_list;
 use crate::ui::theme;
 use crate::ui::ui_state::{
-    ActiveDialog, BranchSelectorMode, FilterState, MessageState, NavState, OpenRouterModelsState,
-    SettingsScope, SidebarTab, ToastState,
+    ActiveDialog, BranchSelectorMode, FilterState, MenuBackdrop, MenuDisplay, MessageState,
+    NavState, OpenRouterModelsState, RepositoryDisplay, SettingsScope, SidebarTab, ToastState,
 };
 
 mod branch_dialogs;
@@ -274,6 +274,7 @@ pub struct GitSparkApp {
     repo_filter_cursor: usize,
     worktree_filter_focus: FocusHandle,
     worktree_filter_cursor: usize,
+    worktree_section_focus: FocusHandle,
     pub(crate) branch_switch_error_focus: FocusHandle,
     pub(crate) pending_branch_switch_error_focus: bool,
     /// Virtualized-diff list state. Three handles, not one: Changes, History,
@@ -330,6 +331,14 @@ pub struct GitSparkApp {
     /// enabled/disabled menu state changes; macOS keeps the system menu bar.
     pub(crate) menu_bar: Option<Entity<crate::ui::titlebar::MenuBar>>,
     pub(crate) menu_bar_availability: Option<crate::MenuAvailability>,
+    /// Pointer x at the last GitHub Desktop resize-drag event. The drag
+    /// payload identifies the handle; applying relative deltas keeps the
+    /// gesture stable even when the layout re-clamps the width mid-drag.
+    gd_resize_last_x: Option<f32>,
+    /// A drag that overshot a width limit: `(pointer_x_at_the_limit, at_max)`.
+    /// While the pointer stays beyond that limit the handle does not move; on
+    /// the way back it resumes only when it reaches this position again.
+    gd_resize_stuck: Option<(f32, bool)>,
 }
 
 /// Short debounce before starting a repository load.
@@ -418,6 +427,7 @@ impl GitSparkApp {
             repo_filter_cursor: 0,
             worktree_filter_focus: cx.focus_handle(),
             worktree_filter_cursor: 0,
+            worktree_section_focus: cx.focus_handle(),
             branch_switch_error_focus: cx.focus_handle(),
             pending_branch_switch_error_focus: false,
             diff_list_changes: Default::default(),
@@ -458,6 +468,8 @@ impl GitSparkApp {
             _automation: automation,
             menu_bar: None,
             menu_bar_availability: None,
+            gd_resize_last_x: None,
+            gd_resize_stuck: None,
         };
 
         // Register zoom actions at the window level so they work regardless of focus

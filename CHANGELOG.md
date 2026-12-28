@@ -4,6 +4,35 @@
 
 ### Added
 
+- **Choose how Current repository is presented.** Settings ▸ Appearance now
+  offers Tabs (the existing GitSpark tab strip, the default) or GitHub Desktop,
+  which replaces the tabs with Current repository, Current worktree, Current
+  branch and Fetch origin toolbar blocks. Current worktree appears only when
+  the repository has more than one worktree. Current repository matches the
+  Changes/History sidebar width; the other blocks use GitHub Desktop's
+  resizable widths described below instead of stretching across the row.
+- **GitHub Desktop width behavior for the sidebar and toolbar.** Tabs and
+  GitHub Desktop now share one resizable sidebar model: 250px by default,
+  220px minimum, and a window-derived maximum instead of a fixed 400px cap.
+  Tabs reserves its existing right toolbar width; GitHub Desktop reserves the
+  effective widths of Current worktree, Current branch and Fetch origin. Those
+  blocks default to 230px each and can be resized from their right edge,
+  without being squeezed, clipped, or shifting boundaries when the sidebar
+  reaches its limit. GD widths scale with app zoom. Double-click an edge to
+  reset it; widths persist and are re-constrained as the window is resized.
+- **Choose how toolbar dropdowns open.** Settings ▸ Appearance has a Dropdown
+  Menus preference: Compact keeps the current capped picker sizes, while
+  GitHub Desktop extends Current repository, Current worktree and Current
+  branch down to the status bar (which stays visible) and leaves the Fetch
+  origin menu content-sized, matching GitHub Desktop. When Repository Display
+  is also GitHub Desktop, the Current repository dropdown matches the
+  Changes/History sidebar width; in the Tabs layout, or in Compact mode, its
+  width stays fixed. The Fetch origin dropdown is left-aligned with the start
+  of the network toolbar block in both menu modes, not with the caret.
+- **Optional menu backdrop dimming.** Settings ▸ Appearance adds a Menu
+  Backdrop preference. Off keeps the transparent backdrop; GitHub Desktop dims
+  the content behind any open toolbar menu with the same 40% black (light) and
+  50% black (dark) scrim used by GitHub Desktop foldouts.
 - **GitHub Desktop as a second theme family.** Settings ▸ Appearance now picks
   a theme family (Zed One or GitHub Desktop) independently of the
   Light / Dark / System appearance. The GitHub Desktop family uses that app's
@@ -29,6 +58,31 @@
 
 ### Fixed
 
+- **The Tabs command-block menu now aligns with the command block's left edge.**
+  The Current Branch toolbar section's 300px width was applied to an element
+  that already owned `flex_1`, so it collapsed to its content width and moved
+  the command block left of the dropdown anchor. The fixed width now lives on
+  a plain wrapper.
+- **The Changes/History/Stash workspace no longer collapses to a narrow diff
+  pane when the right column is wide.** The single-pane workspace branches no
+  longer route through the two-pane workspace splitter, and the diff workspace
+  relies on flex stretch instead of a percentage width that could resolve to
+  content width. The diff header and rows now fill the full right column.
+- **Splitter drags stay stuck at their limit until the pointer comes back.**
+  Dragging a sidebar or toolbar-block edge past its minimum or maximum keeps
+  the drag active and stops moving the boundary. Reverse movement resumes only
+  when the pointer reaches the position where the limit was reached, so the
+  splitter no longer jumps or moves while the pointer is still outside the
+  movable range.
+- **Toolbar picker corners and command-block alignment.** In GitHub Desktop
+  menu mode all toolbar pickers are square; in Compact mode only their bottom
+  corners are rounded. Hover backgrounds are clipped to the panel shape, so
+  no dot appears in a rounded corner. The command-block menu now starts
+  exactly at the block's left boundary in both layouts, including the Tabs
+  divider's 1px layout slot.
+- **The Current Worktree picker no longer paints under the panel splitter.**
+  The dropdown is mounted above the resizable panels, Escape closes it and
+  returns focus to the Current Worktree toolbar control.
 - **"Bring my changes" branch switch now works and reports failures inside the
   dialog.** Bring first tries a plain checkout; when local changes would be
   overwritten, GitSpark saves them in a temporary stash, switches and reapplies

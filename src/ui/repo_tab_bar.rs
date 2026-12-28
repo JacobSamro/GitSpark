@@ -16,6 +16,7 @@ use crate::ui::app::GitSparkApp;
 use crate::ui::ids::stable_id_slug;
 use crate::ui::theme;
 use crate::ui::theme::z;
+use crate::ui::ui_state::RepositoryDisplay;
 
 /// A tab never grows past this, so one long repository name cannot push the
 /// rest of the strip off screen.
@@ -207,7 +208,7 @@ fn render_add_button(view: Entity<GitSparkApp>) -> gpui::Stateful<Div> {
 /// The strip is only worth its height once there is something to switch
 /// between — or something to add to.
 pub fn should_render(app: &GitSparkApp) -> bool {
-    !app.tabs.is_empty()
+    !app.tabs.is_empty() && app.repository_display() == RepositoryDisplay::Tabs
 }
 
 pub fn render_if_needed(app: &GitSparkApp, view: Entity<GitSparkApp>) -> AnyElement {

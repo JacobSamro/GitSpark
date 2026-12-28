@@ -13,6 +13,7 @@
 //! - The primary worktree cannot be removed and always sorts first; it is
 //!   tagged so the distinction is visible before someone tries.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::{Icon, IconName, h_flex, v_flex};
 
@@ -29,6 +30,7 @@ pub const PANEL_WIDTH: f32 = 340.0;
 pub(super) fn render_worktree_selector_panel(
     app: &GitSparkApp,
     filter_focused: bool,
+    fill_height: bool,
     cx: &mut Context<GitSparkApp>,
 ) -> Div {
     let filter = app.filters.worktree_filter_text.to_lowercase();
@@ -75,6 +77,7 @@ pub(super) fn render_worktree_selector_panel(
             .w_full()
             .px(px(12.0))
             .py(px(18.0))
+            .when(fill_height, |style| style.flex_1())
             .text_size(theme::z(theme::FONT_SIZE))
             .text_color(theme::text_muted())
             .child(message)
@@ -85,7 +88,8 @@ pub(super) fn render_worktree_selector_panel(
         div()
             .id("worktree-list")
             .w_full()
-            .max_h(px(300.0))
+            .when(fill_height, |style| style.flex_1().min_h_0())
+            .when(!fill_height, |style| style.max_h(px(300.0)))
             .overflow_y_scroll()
             .child(v_flex().w_full().children(rows.into_iter().map(|worktree| {
                 let id = stable_id_slug(&worktree.path.to_string_lossy());
@@ -203,10 +207,15 @@ pub(super) fn render_worktree_selector_panel(
     v_flex()
         .w(px(PANEL_WIDTH))
         .bg(theme::overlay_bg())
-        .rounded(theme::z(theme::CORNER_RADIUS))
+        .when(!fill_height, |style| {
+            style.rounded_b(theme::z(theme::CORNER_RADIUS))
+        })
         .border_1()
         .border_color(theme::border())
         .shadow_lg()
+        // Hover fills are rectangular rows; clipping keeps them inside the
+        // rounded bottom corners instead of leaving a dot in the corner.
+        .overflow_hidden()
         .child(filter_bar)
         .child(
             div()

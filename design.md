@@ -293,9 +293,10 @@ Two real radii. A third would be noticed.
 | `TOOLBAR_HEIGHT` | 50 | Fixed. Matches GitHub Desktop. |
 | `STATUS_BAR_HEIGHT` | 26 | Fixed. |
 | `SIDEBAR_WIDTH` / `SIDEBAR_MIN_WIDTH` | 260 / 220 | Resizable via `h_resizable`. |
-| `WORKTREE_SECTION_WIDTH` | 220 | Toolbar section 2. |
 | `BRANCH_SECTION_WIDTH` | 300 | Toolbar section 3. |
 | `NETWORK_SECTION_WIDTH` | 231 | Toolbar section 4. |
+| `GD_SIDEBAR_MIN_WIDTH` / `GD_SIDEBAR_DEFAULT_WIDTH` | 220 / 250 | GitHub Desktop layout sidebar. |
+| `GD_TOOLBAR_SECTION_DEFAULT_WIDTH` | 230 | Default for each resizable GitHub Desktop toolbar block. |
 | `ROW_HEIGHT` / `ROW_HEIGHT_COMPACT` | 32 / 28 | List rows. `uniform_list` needs these exact. |
 | `CONTROL_HEIGHT` | 34 | Buttons, fields, dropdown triggers. |
 | `TAB_HEIGHT` | 34 | Sidebar tab bar. |
@@ -482,6 +483,19 @@ worktree section took the vacated slot, because it sits directly above the
 sidebar and the sidebar lists that worktree's changes. The repository *list*
 did not disappear: it is what `+` opens, and picking from it opens a new tab.
 
+This tab strip is the default **Tabs** value of the Repository Display setting
+in Appearance. **GitHub Desktop** replaces it with four toolbar blocks:
+Current repository, Current worktree (only when more than one worktree
+exists), Current branch and Fetch origin. Switching representations preserves
+the active repository, tab order, selected worktree, branch and pending network
+operation.
+
+The GitHub Desktop layout keeps the column split: Current repository sits
+above the sidebar and takes its width, so the first block stays aligned when
+the sidebar is resized. Current worktree, Current branch and Fetch origin use
+GitHub Desktop's resizable widths — 230px by default — and are not stretched
+across the row.
+
 That list is a **drop-down under `+`**, not a panel. It began as a sidebar
 takeover, which meant clicking a control at the far right of the window made a
 panel appear at the far left — the two were never visibly connected.
@@ -592,6 +606,52 @@ The list loads lazily on open rather than on every refresh: it is a separate
 from the snapshot alone. The call is synchronous because it reads a few
 administrative files and returns in single-digit milliseconds — threading it
 would make the panel open empty and fill in late.
+
+The Appearance **Dropdown Menus** setting controls picker geometry
+independently of the toolbar layout. **Compact** (default) keeps the capped
+panels. **GitHub Desktop** opens Current repository, Current worktree and
+Current branch down to the status bar, which stays visible; the Fetch origin
+menu stays content-sized because it is a multi-option menu rather than a
+foldout. When Repository Display is also GitHub Desktop, the Current
+repository dropdown is as wide as the Changes/History sidebar. In the Tabs
+layout, or in Compact menu mode, it keeps its fixed width.
+
+The Appearance **Menu Backdrop** setting dims the content behind any open
+toolbar picker when set to GitHub Desktop — 40% black in the light arm and
+50% in the dark arm, matching GitHub Desktop's foldout overlay. Off (default)
+keeps the transparent backdrop. All toolbar pickers are mounted at the window
+root so their panels and this backdrop paint above the resizable-panel
+splitter, and they end above the status bar.
+
+The sidebar uses the same resize behavior in both layouts: 250px by default,
+220px minimum, and a maximum of the window width minus the space needed by
+the right toolbar. Tabs reserves its existing branch + divider + network total
+(532px). The GitHub Desktop layout uses that app's resizable right blocks:
+worktree, branch and network default to 230px each, have 6px-wide handles
+centered on their right edges, and compute their limits from the space left
+after the sidebar in worktree → branch → network order. The sidebar maximum
+is computed from the effective right-block widths, so widened blocks are not
+squeezed or clipped when the sidebar reaches its limit. Right-block widths are
+resolved once per window and are not recomputed as the sidebar moves, so their
+boundaries stay fixed up to and at the limit. A double-click on a handle
+restores its default (250px for the sidebar). GD widths are CSS-like logical
+pixels and scale with app zoom. Widths are persisted; when the window narrows,
+the displayed values are constrained without discarding the stored value, so
+they return when the window grows.
+
+The `Fetch origin` dropdown is left-aligned with the start of the network
+toolbar block in both Compact and GitHub Desktop menu modes, not with its
+caret.
+
+All toolbar pickers, including the command-block menu, are square in
+GitHub Desktop menu mode. In Compact mode only their bottom corners are
+rounded; top corners stay square, including on the Current branch panel.
+Panels with rounded corners clip their hover rows/backgrounds to the panel
+shape so a rectangular hover fill cannot leave a dot in a corner. The command
+block's left edge is the same coordinate as the dropdown's left edge in both
+layouts; the Tabs section divider occupies a real 1px layout slot rather than
+only painting over the boundary, and the Tabs Current Branch section's 300px
+width lives on a plain wrapper because the section itself owns `flex_1`.
 
 ### 8.11 Text field
 

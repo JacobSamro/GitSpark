@@ -25,8 +25,10 @@ use crate::ui::history_context_menu::HistoryContextMenuAction;
 use crate::ui::ids::stable_id_slug;
 use crate::ui::settings_modal::SettingsField;
 use crate::ui::theme;
-use crate::ui::ui_state::{ActiveDialog, BranchSelectorMode, SidebarTab};
-use crate::ui::ui_state::{OpenRouterModelsState, SettingsScope, SettingsSection};
+use crate::ui::ui_state::{
+    ActiveDialog, BranchSelectorMode, MenuBackdrop, MenuDisplay, OpenRouterModelsState,
+    RepositoryDisplay, SettingsScope, SettingsSection, SidebarTab,
+};
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -410,8 +412,16 @@ struct AutomationSnapshot {
     selected_diff_is_submodule: bool,
     show_settings: bool,
     show_repo_selector: bool,
+    show_worktree_selector: bool,
     show_branch_selector: bool,
     show_network_dropdown: bool,
+    repository_display: String,
+    menu_display: String,
+    menu_backdrop: String,
+    sidebar_width: f32,
+    gd_worktree_width: f32,
+    gd_branch_width: f32,
+    gd_network_width: f32,
     active_dialog: String,
     network_action: Option<String>,
     ai_in_flight: bool,
@@ -653,6 +663,9 @@ enum AutomationNodeAction {
     ChangeAiProvider(AiProvider),
     SetAppearance(theme::Appearance),
     SetThemeFamily(theme::ThemeFamily),
+    SetRepositoryDisplay(RepositoryDisplay),
+    SetMenuDisplay(MenuDisplay),
+    SetMenuBackdrop(MenuBackdrop),
     ShowWorktreeSelector(bool),
     PruneWorktrees,
     ShowOpenRouterModelPicker,
@@ -942,6 +955,16 @@ impl GitSparkApp {
     }
 
     fn automation_snapshot(&self) -> AutomationSnapshot {
+        let gd_widths = self.gd_toolbar_widths(
+            self.settings.window_size.width,
+            self.repo.snapshot.is_some() && self.repo.worktrees.len() > 1,
+        );
+        let sidebar_width =
+            if self.repository_display() == RepositoryDisplay::GitHubDesktop {
+                gd_widths.sidebar
+            } else {
+                self.tabs_sidebar_width(self.settings.window_size.width)
+            };
         AutomationSnapshot {
             repo: self
                 .repo
@@ -1042,9 +1065,17 @@ impl GitSparkApp {
             selected_diff_is_submodule: self.selected_diff().is_some_and(|diff| diff.is_submodule),
             show_settings: self.nav.show_settings,
             show_repo_selector: self.nav.show_repo_selector,
+            show_worktree_selector: self.nav.show_worktree_selector,
             show_branch_selector: self.nav.show_branch_selector,
             show_network_dropdown: self.nav.show_network_dropdown
                 && self.network_dropdown_available(),
+            repository_display: self.repository_display().as_str().to_string(),
+            menu_display: self.menu_display().as_str().to_string(),
+            menu_backdrop: self.menu_backdrop().as_str().to_string(),
+            sidebar_width,
+            gd_worktree_width: gd_widths.worktree,
+            gd_branch_width: gd_widths.branch,
+            gd_network_width: gd_widths.network,
             active_dialog: active_dialog_name(&self.nav.active_dialog).to_string(),
             network_action: self.network.active_action.map(network_action_name),
             ai_in_flight: self.commit.ai_in_flight,
@@ -1127,6 +1158,9 @@ impl GitSparkApp {
     }
 
     fn automation_test_tree(&self) -> AutomationNode {
+        let gd_layout = self.repository_display() == RepositoryDisplay::GitHubDesktop;
+        let worktree_block_visible =
+            !gd_layout || (self.repo.snapshot.is_some() && self.repo.worktrees.len() > 1);
         let mut children = vec![
             automation_node(
                 "tab-changes",
@@ -1221,6 +1255,48 @@ impl GitSparkApp {
                     !self.nav.show_repo_selector,
                 )),
             ),
+            automation_node(
+                "toolbar-current-repository",
+                AutomationRole::Button,
+                Some("section-repo"),
+                Some("Current Repository"),
+                Some(AutomationNodeAction::ShowRepoSelector(
+                    !self.nav.show_repo_selector,
+                )),
+            )
+            .visible(gd_layout),
+            automation_node(
+                "toolbar-current-worktree",
+                AutomationRole::Button,
+                Some("section-worktree"),
+                Some("Current Worktree"),
+                Some(AutomationNodeAction::ShowWorktreeSelector(
+                    !self.nav.show_worktree_selector,
+                )),
+            )
+            .visible(worktree_block_visible)
+            .enabled(self.repo.snapshot.is_some()),
+            automation_node(
+                "toolbar-current-branch",
+                AutomationRole::Button,
+                Some("section-branch"),
+                Some("Current Branch"),
+                Some(AutomationNodeAction::ShowBranchSelector(
+                    !self.nav.show_branch_selector,
+                )),
+            )
+            .visible(true)
+            .enabled(self.repo.snapshot.is_some()),
+            automation_node(
+                "toolbar-fetch-origin",
+                AutomationRole::Button,
+                Some("section-network"),
+                Some("Fetch origin"),
+                Some(AutomationNodeAction::ShowNetworkDropdown(
+                    !self.nav.show_network_dropdown,
+                )),
+            )
+            .visible(true),
             automation_node(
                 "worktree-selector-toggle",
                 AutomationRole::Button,
@@ -3334,6 +3410,15 @@ impl GitSparkApp {
             AutomationNodeAction::SetThemeFamily(family) => {
                 self.set_theme_family(family, cx);
             }
+            AutomationNodeAction::SetRepositoryDisplay(display) => {
+                self.set_repository_display(display, cx);
+            }
+            AutomationNodeAction::SetMenuDisplay(display) => {
+                self.set_menu_display(display, cx);
+            }
+            AutomationNodeAction::SetMenuBackdrop(backdrop) => {
+                self.set_menu_backdrop(backdrop, cx);
+            }
             AutomationNodeAction::ShowOpenRouterModelPicker => {
                 self.settings_modal.show_model_picker = true;
                 self.ensure_openrouter_models(cx);
@@ -4111,6 +4196,78 @@ fn settings_automation_nodes(app: &GitSparkApp) -> Vec<AutomationNode> {
                         Some(AutomationNodeAction::SetAppearance(pref)),
                     )
                     .selected(pref == current),
+                );
+            }
+            let current_repository_display = app.repository_display();
+            for (display, id, label) in [
+                (
+                    RepositoryDisplay::Tabs,
+                    "settings-repository-display-tabs",
+                    "Tabs",
+                ),
+                (
+                    RepositoryDisplay::GitHubDesktop,
+                    "settings-repository-display-github-desktop",
+                    "GitHub Desktop",
+                ),
+            ] {
+                nodes.push(
+                    automation_node(
+                        id,
+                        AutomationRole::Button,
+                        Some(id),
+                        Some(label),
+                        Some(AutomationNodeAction::SetRepositoryDisplay(display)),
+                    )
+                    .selected(display == current_repository_display),
+                );
+            }
+            let current_menu_display = app.menu_display();
+            for (display, id, label) in [
+                (
+                    MenuDisplay::Compact,
+                    "settings-menu-display-compact",
+                    "Compact",
+                ),
+                (
+                    MenuDisplay::GitHubDesktop,
+                    "settings-menu-display-github-desktop",
+                    "GitHub Desktop",
+                ),
+            ] {
+                nodes.push(
+                    automation_node(
+                        id,
+                        AutomationRole::Button,
+                        Some(id),
+                        Some(label),
+                        Some(AutomationNodeAction::SetMenuDisplay(display)),
+                    )
+                    .selected(display == current_menu_display),
+                );
+            }
+            let current_menu_backdrop = app.menu_backdrop();
+            for (backdrop, id, label) in [
+                (
+                    MenuBackdrop::Off,
+                    "settings-menu-backdrop-off",
+                    "Off",
+                ),
+                (
+                    MenuBackdrop::GitHubDesktop,
+                    "settings-menu-backdrop-github-desktop",
+                    "GitHub Desktop",
+                ),
+            ] {
+                nodes.push(
+                    automation_node(
+                        id,
+                        AutomationRole::Button,
+                        Some(id),
+                        Some(label),
+                        Some(AutomationNodeAction::SetMenuBackdrop(backdrop)),
+                    )
+                    .selected(backdrop == current_menu_backdrop),
                 );
             }
         }

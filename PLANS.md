@@ -177,7 +177,7 @@ of 13.3.
 
 ## 9. Current Worktree dropdown covers the panel splitter
 
-**Status:** Open
+**Status:** Fixed on `feat/gd-toolbar-layout`.
 
 When the Current Worktree dropdown is open, a horizontal/vertical line —
 probably the resizable-panel grid splitter — can render across the dropdown
@@ -189,6 +189,11 @@ resizing or dropdown dismissal.
 Keyboard access is part of the same fix: opening the dropdown moves focus into
 it, Escape closes it and returns focus to the Current Worktree control, and
 the splitter must not intercept keys or paint over focused content. See 13.3.
+
+Implementation: the Current Worktree overlay is now mounted on the window
+root, above the resizable panels and splitter, in both toolbar layouts.
+Opening it still focuses the filter; Escape closes it and returns focus to the
+Current Worktree toolbar section.
 
 ## 10. Switch Branch dialog should match GitHub Desktop styling and button order
 
@@ -532,7 +537,7 @@ or unit tests that read the clipboard back. Check the labels in
 
 ## 15. Choose between repository tabs and GitHub Desktop's four toolbar blocks
 
-**Status:** Open
+**Status:** Implemented on `feat/gd-toolbar-layout`.
 
 Let the user choose how the `Current repository` area is presented, as a
 persisted preference:
@@ -543,6 +548,49 @@ persisted preference:
 - **GitHub Desktop:** replace the tabs with four blocks: `Current repository`,
   `Current worktree`, `Current branch` and `Fetch origin`. Show
   `Current worktree` only when the repository has more than one worktree.
+  The `Current repository` block spans the Changes/History sidebar width, so
+  it stays aligned with that sidebar when resized. The remaining blocks use
+  GitHub Desktop's resizable widths instead of stretching across the rest of
+  the row.
+
+The sidebar uses the same width model in both layouts rather than a fixed
+maximum: it defaults to 250px, has a 220px minimum, and its maximum is the
+window width minus the space needed by the right toolbar. In Tabs that is the
+existing branch + divider + network total (532px). In GitHub Desktop the
+three right blocks use GitHub Desktop's resizable widths:
+
+- worktree, branch and network default to 230px each and are resizable from
+  their right edge; their minimums and maximums are derived from the space
+  left after the sidebar, with worktree priority first, branch second and
+  network last;
+- the sidebar limit is computed from the effective widths of those right
+  blocks, so a block the user widened is preserved rather than squeezed or
+  clipped when the sidebar reaches its maximum; those widths are computed
+  once for the window and not recomputed while the sidebar moves, so block
+  boundaries do not shift at the limit;
+- GD widths are CSS-like logical pixels and scale with the app zoom;
+- dragging an edge stores the width, a double-click resets that block to its
+  230px default (250px for the sidebar), and window resizing re-constrains the
+  displayed widths without discarding the stored value.
+
+Appearance also gets an independent **Dropdown Menus** preference:
+
+- **Compact** keeps the existing capped picker heights (the default).
+- **GitHub Desktop** makes `Current repository`, `Current worktree` and
+  `Current branch` open down to the status bar, which stays visible; `Fetch
+  origin` stays content-sized because it is a multi-option menu, not a foldout.
+  In this mode, when Repository Display is also GitHub Desktop, the
+  `Current repository` dropdown is exactly as wide as the Changes/History
+  sidebar. In Tabs layout, or in Compact menu mode, it keeps its current fixed
+  width. In both Compact and GitHub Desktop menu modes the `Fetch origin`
+  dropdown's left edge aligns with the start of the network toolbar block
+  (where `Pull origin` / `Push origin` / `Fetch origin` begins), not with the
+  caret.
+
+Appearance also gets an independent **Menu Backdrop** preference: **Off**
+keeps the transparent backdrop (the default), while **GitHub Desktop** dims
+the content behind any open toolbar menu. The dimming matches GitHub Desktop:
+40% black in the light arm and 50% black in the dark arm.
 
 The two representations must expose the same repository tabs, worktree,
 branch and network actions with the same state, without changing the active
@@ -550,3 +598,56 @@ repository, tab order, selected worktree, branch or pending network operation
 when switching. Keep the existing tabs as the default for now. Check both
 layouts in light/dark themes and at narrow widths, and keep stable automation
 IDs for the blocks and their menus.
+
+## 16. Changes tab count badge has the wrong background in GitHub Desktop light theme
+
+**Status:** Open
+
+In GitHub Desktop's light theme the Changes tab count bubble uses
+`--tab-bar-count-background-color: $gray-200` (#e1e4e8) with the normal text
+color. GitSpark's Changes tab currently reuses `theme::toolbar_badge_bg()`,
+whose GitHub Desktop light arm is #586069 — the toolbar ahead/behind badge
+color, not the tab counter color — so the count bubble is too dark against the
+light tab bar.
+
+Add a dedicated tab-counter background token matching GitHub Desktop's light
+(#e1e4e8) and dark (#444d56) values and use it for the Changes count bubble in
+`render_interactive_tab_bar`. Keep `toolbar_badge_bg()` for the toolbar network
+badges and tags. Check the tab headers in both themes and the light/dark arms,
+including zero and 300+ counts.
+
+## 17. Grid splitter should keep capture when the pointer overshoots a limit
+
+**Status:** Implemented on `feat/gd-toolbar-layout`.
+
+When a sidebar or toolbar-block splitter reaches its minimum or maximum while
+the mouse button is still held, the drag must not lose focus in the now
+unreachable area and must stop trying to move the boundary. Moving the pointer
+back must not move the splitter immediately: the drag resumes only once the
+pointer reaches the boundary position where the limit was first hit. The same
+sticky-limit behavior applies to both sidebar and right toolbar-block handles,
+including zoomed and Tabs layouts. Do not let the pointer overshoot produce a
+jump or a dead zone after the pointer is back inside the movable range.
+
+## 18. Toolbar dropdown corners and command-block alignment
+
+**Status:** Implemented on `feat/gd-toolbar-layout`.
+
+Normalize all toolbar pickers — Current repository, Current worktree, Current
+branch and the command-block menu — around the Dropdown Menus preference:
+
+In **GitHub Desktop** menu mode every toolbar picker is square: no rounded
+corners anywhere. In **Compact** mode rounded corners are allowed only on the
+bottom edge; top corners stay square. This applies to Current Branch as well,
+which previously stayed fully square, while the other panels were rounded on
+all corners.
+
+Where a panel is rounded, clip its hover rows/backgrounds to the panel shape
+so hovering an item cannot leave a small dot in a rounded corner. The command
+block menu (`Fetch origin` / `Pull origin` / `Push origin`) must have its left
+edge exactly aligned with the start of that block in both menu modes and both
+toolbar layouts, not with its caret and not one pixel to the right. In Tabs the
+vertical divider must occupy its 1px layout slot, and the Current Branch
+section's 300px width must live on a plain wrapper (the section itself owns
+`flex_1` and otherwise collapses to its content width), so the block position
+and the dropdown anchor use the same coordinate.

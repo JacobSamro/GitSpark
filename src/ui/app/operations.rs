@@ -3114,6 +3114,165 @@ impl GitSparkApp {
         cx.notify();
     }
 
+    pub fn repository_display(&self) -> RepositoryDisplay {
+        self.settings
+            .repository_display
+            .as_deref()
+            .map(RepositoryDisplay::from_str)
+            .unwrap_or_default()
+    }
+
+    /// Switch between the repository tab strip and GitHub Desktop's four
+    /// toolbar blocks. Close any open picker so it cannot stay anchored to a
+    /// control that no longer exists.
+    pub fn set_repository_display(&mut self, display: RepositoryDisplay, cx: &mut Context<Self>) {
+        self.settings.repository_display = Some(display.as_str().to_string());
+        self.close_toolbar_overlays();
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub fn menu_display(&self) -> MenuDisplay {
+        self.settings
+            .menu_display
+            .as_deref()
+            .map(MenuDisplay::from_str)
+            .unwrap_or_default()
+    }
+
+    pub fn set_menu_display(&mut self, display: MenuDisplay, cx: &mut Context<Self>) {
+        self.settings.menu_display = Some(display.as_str().to_string());
+        self.close_toolbar_overlays();
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub fn menu_backdrop(&self) -> MenuBackdrop {
+        self.settings
+            .menu_backdrop
+            .as_deref()
+            .map(MenuBackdrop::from_str)
+            .unwrap_or_default()
+    }
+
+    pub fn set_menu_backdrop(&mut self, backdrop: MenuBackdrop, cx: &mut Context<Self>) {
+        self.settings.menu_backdrop = Some(backdrop.as_str().to_string());
+        self.close_toolbar_overlays();
+        self.persist_settings();
+        cx.notify();
+    }
+
+    /// The scrim behind an open toolbar menu. GitHub Desktop uses 40% black
+    /// in its light arm and 50% in its dark arm.
+    pub fn menu_backdrop_color(&self) -> gpui::Hsla {
+        if self.menu_backdrop() == MenuBackdrop::GitHubDesktop {
+            theme::toolbar_overlay_scrim()
+        } else {
+            gpui::transparent_black()
+        }
+    }
+
+    pub(crate) fn gd_toolbar_width_request(
+        &self,
+    ) -> crate::ui::toolbar::GdToolbarWidthRequest {
+        let defaults = crate::ui::toolbar::GdToolbarWidthRequest::default();
+        crate::ui::toolbar::GdToolbarWidthRequest {
+            sidebar: self.settings.sidebar_width.unwrap_or(defaults.sidebar),
+            worktree: self.settings.gd_worktree_width.unwrap_or(defaults.worktree),
+            branch: self.settings.gd_branch_width.unwrap_or(defaults.branch),
+            network: self.settings.gd_network_width.unwrap_or(defaults.network),
+        }
+    }
+
+    pub(crate) fn gd_toolbar_widths(
+        &self,
+        window_width: f32,
+        show_worktree: bool,
+    ) -> crate::ui::toolbar::GdToolbarWidths {
+        // Stored GD widths are CSS-like logical pixels, like GitHub Desktop's.
+        // The app's zoom changes the physical size of those widths, so resolve
+        // the constraints in logical space and scale only when rendering.
+        let logical_window_width = window_width / self.zoom_factor();
+        crate::ui::toolbar::gd_toolbar_widths(
+            logical_window_width,
+            show_worktree,
+            self.gd_toolbar_width_request(),
+        )
+    }
+
+    pub(crate) fn zoom_factor(&self) -> f32 {
+        self.rem_size / super::DEFAULT_REM_SIZE
+    }
+
+    pub(crate) fn tabs_sidebar_width(&self, window_width: f32) -> f32 {
+        crate::ui::toolbar::tabs_sidebar_width(
+            window_width,
+            self.settings
+                .sidebar_width
+                .unwrap_or(crate::ui::toolbar::GD_SIDEBAR_DEFAULT_WIDTH),
+        )
+    }
+
+    fn set_gd_toolbar_width(
+        &mut self,
+        handle: crate::ui::toolbar::GdResizeHandle,
+        width: f32,
+    ) {
+        use crate::ui::toolbar::GdResizeHandle;
+
+        match handle {
+            GdResizeHandle::Sidebar => self.settings.sidebar_width = Some(width),
+            GdResizeHandle::Worktree => self.settings.gd_worktree_width = Some(width),
+            GdResizeHandle::Branch => self.settings.gd_branch_width = Some(width),
+            GdResizeHandle::Network => self.settings.gd_network_width = Some(width),
+        }
+        self.queue_settings_write();
+    }
+
+    /// Store a width after a drag, in its already-constrained form. Returns the
+    /// width actually accepted so the drag can detect an overshoot at a limit.
+    pub(crate) fn commit_gd_toolbar_width(
+        &mut self,
+        handle: crate::ui::toolbar::GdResizeHandle,
+        width: f32,
+        window_width: f32,
+        show_worktree: bool,
+    ) -> f32 {
+        if handle == crate::ui::toolbar::GdResizeHandle::Sidebar
+            && self.repository_display() != RepositoryDisplay::GitHubDesktop
+        {
+            let width = crate::ui::toolbar::tabs_sidebar_width(window_width, width);
+            self.set_gd_toolbar_width(handle, width);
+            return width;
+        }
+
+        let request = self
+            .gd_toolbar_width_request()
+            .with_width(handle, width);
+        let widths = crate::ui::toolbar::gd_toolbar_widths(
+            window_width / self.zoom_factor(),
+            show_worktree,
+            request,
+        );
+        let width = widths.width(handle);
+        self.set_gd_toolbar_width(handle, width);
+        width
+    }
+
+    pub(crate) fn reset_gd_toolbar_width(
+        &mut self,
+        handle: crate::ui::toolbar::GdResizeHandle,
+    ) {
+        self.set_gd_toolbar_width(handle, handle.default_width());
+    }
+
+    fn close_toolbar_overlays(&mut self) {
+        self.nav.show_repo_selector = false;
+        self.nav.show_worktree_selector = false;
+        self.nav.show_branch_selector = false;
+        self.nav.show_network_dropdown = false;
+    }
+
     // ------------------------------------------------------------------
     // Snapshot adoption
     // ------------------------------------------------------------------

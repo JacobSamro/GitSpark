@@ -522,6 +522,11 @@ pub fn overlay_bg() -> Hsla {
     pick_family(0x1c1f25, 0xffffff, 0x2b3137, 0xf6f8fa)
 }
 
+/// GitHub Desktop's foldout scrim: 40% black in the light arm, 50% in dark.
+pub fn toolbar_overlay_scrim() -> Hsla {
+    gpui::hsla(0.0, 0.0, 0.0, if is_dark() { 0.5 } else { 0.4 })
+}
+
 // ---------------------------------------------------------------------------
 // Syntax
 //
