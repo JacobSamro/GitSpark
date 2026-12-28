@@ -943,8 +943,49 @@ impl GitSparkApp {
         self.run_network_action(NetworkAction::Push, cx);
     }
 
+    pub(crate) fn force_push_available(&self) -> bool {
+        self.repo.snapshot.as_ref().is_some_and(|snapshot| {
+            crate::ui::domain_state::force_push_branch_state(snapshot)
+                == crate::ui::domain_state::ForcePushBranchState::Available
+        })
+    }
+
+    pub(crate) fn show_force_push_dialog(&mut self, cx: &mut Context<Self>) {
+        self.nav.show_network_dropdown = false;
+        if self.network.active_action.is_some() {
+            return;
+        }
+        if !self.force_push_available() {
+            self.messages.error_message =
+                "Force push is only available for a branch that has diverged from its upstream."
+                    .to_string();
+            cx.notify();
+            return;
+        }
+        self.nav.active_dialog = ActiveDialog::ForcePush;
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_force_push(&mut self, cx: &mut Context<Self>) {
+        if self.network.active_action.is_some()
+            || !matches!(self.nav.active_dialog, ActiveDialog::ForcePush)
+        {
+            return;
+        }
+        self.nav.active_dialog = ActiveDialog::None;
+        self.run_network_action(NetworkAction::ForcePush, cx);
+    }
+
     pub(crate) fn run_network_action(&mut self, action: NetworkAction, cx: &mut Context<Self>) {
         if self.network.active_action.is_some() {
+            return;
+        }
+
+        if action == NetworkAction::ForcePush && !self.force_push_available() {
+            self.messages.error_message =
+                "Force push is only available for a branch that has diverged from its upstream."
+                    .to_string();
+            cx.notify();
             return;
         }
 
@@ -981,6 +1022,7 @@ impl GitSparkApp {
                 NetworkAction::Fetch => git.fetch_origin(&path),
                 NetworkAction::Pull => git.pull_origin(&path),
                 NetworkAction::Push | NetworkAction::PublishBranch => git.push_origin(&path),
+                NetworkAction::ForcePush => git.force_push_origin(&path),
                 NetworkAction::PublishRepository => unreachable!("handled before background run"),
             }
             .map_err(|e| format!("{e:#}"));

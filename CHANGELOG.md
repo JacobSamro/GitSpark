@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Force push from the command-block menu.** A tracked branch that has
+  diverged from its upstream (`behind > 0` and `ahead > 0`) now offers Force
+  push in the Push/Pull/Fetch menu, with a destructive confirmation dialog and
+  `--force-with-lease` protection. Ahead-only and behind-only branches do not
+  offer it, matching GitHub Desktop.
 - **Choose how Current repository is presented.** Settings ▸ Appearance now
   offers Tabs (the existing GitSpark tab strip, the default) or GitHub Desktop,
   which replaces the tabs with Current repository, Current worktree, Current

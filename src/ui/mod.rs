@@ -12,6 +12,7 @@ pub mod delete_branch_dialog;
 pub mod diff_line_discard;
 pub mod diff_line_selection;
 pub mod discard_stash_dialog;
+pub mod force_push_dialog;
 pub mod domain_state;
 pub mod history_context_menu;
 pub mod ids;

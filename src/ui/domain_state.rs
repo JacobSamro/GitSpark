@@ -12,6 +12,7 @@ pub enum NetworkAction {
     Fetch,
     Pull,
     Push,
+    ForcePush,
     #[allow(dead_code)]
     PublishBranch,
     PublishRepository,
@@ -46,6 +47,7 @@ impl NetworkAction {
             Self::Fetch => format!("Fetch {remote_name}"),
             Self::Pull => format!("Pull {remote_name}"),
             Self::Push => format!("Push {remote_name}"),
+            Self::ForcePush => format!("Force push {remote_name}"),
             Self::PublishBranch => "Publish branch".to_string(),
             Self::PublishRepository => "Publish repository".to_string(),
         }
@@ -56,6 +58,7 @@ impl NetworkAction {
             Self::Fetch => format!("Fetching {remote_name}\u{2026}"),
             Self::Pull => format!("Pulling {remote_name}\u{2026}"),
             Self::Push => format!("Pushing {remote_name}\u{2026}"),
+            Self::ForcePush => format!("Force pushing {remote_name}\u{2026}"),
             Self::PublishBranch => "Publishing branch\u{2026}".to_string(),
             Self::PublishRepository => "Publishing repository\u{2026}".to_string(),
         }
@@ -64,6 +67,23 @@ impl NetworkAction {
     #[allow(dead_code)]
     pub fn is_available(self) -> bool {
         !matches!(self, Self::PublishRepository)
+    }
+}
+
+/// GitHub Desktop's force-push availability for the current branch. The
+/// `Recommended` state (after amending or rebasing a pushed commit) is not
+/// reachable until GitSpark implements those history-rewriting operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForcePushBranchState {
+    NotAvailable,
+    Available,
+}
+
+pub fn force_push_branch_state(snapshot: &RepoSnapshot) -> ForcePushBranchState {
+    if snapshot.repo.has_upstream && snapshot.repo.ahead > 0 && snapshot.repo.behind > 0 {
+        ForcePushBranchState::Available
+    } else {
+        ForcePushBranchState::NotAvailable
     }
 }
 
@@ -270,5 +290,41 @@ mod tests {
             NetworkAction::from_snapshot(&snapshot),
             NetworkAction::Fetch
         ));
+    }
+
+    #[test]
+    fn force_push_is_available_only_for_a_diverged_tracked_branch() {
+        let mut snapshot = tracked_snapshot();
+        assert_eq!(
+            force_push_branch_state(&snapshot),
+            ForcePushBranchState::NotAvailable
+        );
+
+        snapshot.repo.ahead = 1;
+        snapshot.repo.behind = 0;
+        assert_eq!(
+            force_push_branch_state(&snapshot),
+            ForcePushBranchState::NotAvailable
+        );
+
+        snapshot.repo.ahead = 0;
+        snapshot.repo.behind = 1;
+        assert_eq!(
+            force_push_branch_state(&snapshot),
+            ForcePushBranchState::NotAvailable
+        );
+
+        snapshot.repo.ahead = 1;
+        snapshot.repo.behind = 1;
+        assert_eq!(
+            force_push_branch_state(&snapshot),
+            ForcePushBranchState::Available
+        );
+
+        snapshot.repo.has_upstream = false;
+        assert_eq!(
+            force_push_branch_state(&snapshot),
+            ForcePushBranchState::NotAvailable
+        );
     }
 }

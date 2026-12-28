@@ -158,6 +158,7 @@ pub enum ActiveDialog {
     StashChanges,
     DiscardStash,
     PublishRepository,
+    ForcePush,
     About,
 }
 

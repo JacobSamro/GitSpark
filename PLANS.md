@@ -651,3 +651,26 @@ vertical divider must occupy its 1px layout slot, and the Current Branch
 section's 300px width must live on a plain wrapper (the section itself owns
 `flex_1` and otherwise collapses to its content width), so the block position
 and the dropdown anchor use the same coordinate.
+
+## 19. Force push from the command-block menu
+
+**Status:** Implemented on `feat/force-push` for the `Available` state. The
+`Recommended` state remains for the future amend/rebase/squash/reorder work.
+
+The command-block menu must expose GitHub Desktop's force-push behavior:
+
+- Force push is available only for a tracked branch that has actually
+  diverged from its upstream: upstream exists, `ahead > 0` and `behind > 0`.
+  A branch that is only ahead or only behind must not offer it.
+- In the `Available` state the main command remains `Pull <remote>` when the
+  branch is behind, and the menu adds `Force push <remote>` with the
+  description “Overwrite any changes on <remote> with your local changes”.
+- The menu item opens a destructive confirmation dialog explaining that the
+  remote history will be rewritten and collaborators will need to reset.
+- The operation must use `git push --force-with-lease --follow-tags <remote>`,
+  never bare `--force`; a stale remote-tracking ref must be rejected rather
+  than silently overwriting unseen remote commits.
+- GitHub Desktop's `Recommended` state after amending/rebasing a pushed commit
+  changes the main button to `Force push <remote>` with the menu containing
+  only Fetch. GitSpark does not implement amend/rebase/squash/reorder yet;
+  wire that recommendation when those operations land.

@@ -438,6 +438,33 @@ impl GitClient {
         self.snapshot(&repo_path)
     }
 
+    /// Rewrite the upstream branch with the local branch, using Git's
+    /// force-with-lease protection so a stale remote-tracking ref is rejected
+    /// instead of silently overwriting unseen remote commits.
+    pub fn force_push_origin(&self, repo_path: &Path) -> Result<RepoSnapshot> {
+        let repo_path = self.resolve_repo_root(repo_path)?;
+        let remote_name = self
+            .read_primary_remote(&repo_path)?
+            .ok_or_else(|| anyhow!("no remote configured for this repository"))?;
+
+        if !self.has_upstream(&repo_path) {
+            bail!("cannot force push a branch without an upstream");
+        }
+
+        self.run_git(
+            &repo_path,
+            &[
+                "push",
+                "--force-with-lease",
+                "--follow-tags",
+                &remote_name,
+            ],
+        )
+        .with_context(|| format!("failed to force push to '{remote_name}'"))?;
+
+        self.snapshot(&repo_path)
+    }
+
     pub fn publish_repository(
         &self,
         repo_path: &Path,
@@ -4660,6 +4687,18 @@ mod tests {
                 || full_message.contains("failed to push some refs"),
             "lost git's own reason, which is the actual point: {full_message}"
         );
+
+        // Once the remote-tracking ref is current, the explicit force-push
+        // operation succeeds with --force-with-lease and rewrites the upstream.
+        run_git(&repo, &["fetch", "origin"]);
+        let local_oid = run_git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        GitClient::new()
+            .force_push_origin(&repo)
+            .expect("force push with lease should succeed after fetching");
+        let remote_oid = run_git(&remote, &["rev-parse", "refs/heads/main"])
+            .trim()
+            .to_string();
+        assert_eq!(remote_oid, local_oid);
 
         let _ = fs::remove_dir_all(repo);
         let _ = fs::remove_dir_all(remote);

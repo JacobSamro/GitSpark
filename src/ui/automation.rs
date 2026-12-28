@@ -619,6 +619,8 @@ enum AutomationNodeAction {
     ShowBranchSelector(bool),
     ShowRepoSelector(bool),
     ShowNetworkDropdown(bool),
+    ShowForcePushDialog,
+    ConfirmForcePush,
     ShowSettings(bool),
     SwitchBranch(String),
     StartCreateBranch,
@@ -2223,6 +2225,25 @@ impl GitSparkApp {
             ]);
         }
 
+        if matches!(self.nav.active_dialog, ActiveDialog::ForcePush) {
+            children.extend([
+                automation_node(
+                    "force-push-cancel",
+                    AutomationRole::Button,
+                    Some("force-push-cancel"),
+                    Some("Cancel"),
+                    Some(AutomationNodeAction::CancelDialog),
+                ),
+                automation_node(
+                    "force-push-confirm",
+                    AutomationRole::Button,
+                    Some("force-push-confirm"),
+                    Some("I'm sure"),
+                    Some(AutomationNodeAction::ConfirmForcePush),
+                ),
+            ]);
+        }
+
         if matches!(self.nav.active_dialog, ActiveDialog::CreateTag { .. }) {
             let tag_validation = self.create_tag_validation_message();
             let show_tag_validation = !self.repo.new_branch_name.trim().is_empty();
@@ -2690,6 +2711,29 @@ impl GitSparkApp {
 
         if self.nav.show_network_dropdown && has_dropdown {
             let fetch_label = format!("Fetch {remote_name}");
+            let mut children = vec![
+                automation_node(
+                    "network-dropdown-fetch",
+                    AutomationRole::Button,
+                    Some("network-dropdown-fetch"),
+                    Some(fetch_label.as_str()),
+                    Some(AutomationNodeAction::Network(NetworkAction::Fetch)),
+                )
+                .enabled(actions_enabled),
+            ];
+            if self.force_push_available() {
+                let force_push_label = format!("Force push {remote_name}");
+                children.push(
+                    automation_node(
+                        "network-dropdown-force-push",
+                        AutomationRole::Button,
+                        Some("network-dropdown-force-push"),
+                        Some(force_push_label.as_str()),
+                        Some(AutomationNodeAction::ShowForcePushDialog),
+                    )
+                    .enabled(actions_enabled),
+                );
+            }
             nodes.push(
                 automation_node(
                     "network-dropdown",
@@ -2698,16 +2742,7 @@ impl GitSparkApp {
                     Some("Network options"),
                     None,
                 )
-                .children(vec![
-                    automation_node(
-                        "network-dropdown-fetch",
-                        AutomationRole::Button,
-                        Some("network-dropdown-fetch"),
-                        Some(fetch_label.as_str()),
-                        Some(AutomationNodeAction::Network(NetworkAction::Fetch)),
-                    )
-                    .enabled(actions_enabled),
-                ]),
+                .children(children),
             );
         }
 
@@ -3132,6 +3167,12 @@ impl GitSparkApp {
                     self.nav.branch_selector_mode = BranchSelectorMode::Switch;
                 }
                 cx.notify();
+            }
+            AutomationNodeAction::ShowForcePushDialog => {
+                self.show_force_push_dialog(cx);
+            }
+            AutomationNodeAction::ConfirmForcePush => {
+                self.confirm_force_push(cx);
             }
             AutomationNodeAction::ShowSettings(show) => {
                 if show {
@@ -4855,6 +4896,7 @@ fn active_dialog_name(dialog: &ActiveDialog) -> &'static str {
         ActiveDialog::CloneRepository => "clone_repository",
         ActiveDialog::DiscardStash => "discard_stash",
         ActiveDialog::PublishRepository => "publish_repository",
+        ActiveDialog::ForcePush => "force_push",
         ActiveDialog::About => "about",
     }
 }
@@ -4864,6 +4906,7 @@ fn network_action_name(action: NetworkAction) -> String {
         NetworkAction::Fetch => "fetch",
         NetworkAction::Pull => "pull",
         NetworkAction::Push => "push",
+        NetworkAction::ForcePush => "force_push",
         NetworkAction::PublishBranch => "publish_branch",
         NetworkAction::PublishRepository => "publish_repository",
     }
