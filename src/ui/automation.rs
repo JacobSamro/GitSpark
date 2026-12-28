@@ -1928,6 +1928,18 @@ impl GitSparkApp {
                     Some(AutomationNodeAction::ConfirmStashAndSwitch),
                 ),
             ]);
+            if let ActiveDialog::StashAndSwitch {
+                error: Some(error), ..
+            } = &self.nav.active_dialog
+            {
+                children.push(automation_node(
+                    "branch-switch-error",
+                    AutomationRole::Status,
+                    Some("branch-switch-error"),
+                    Some(error.as_str()),
+                    None,
+                ));
+            }
         }
 
         if matches!(self.nav.active_dialog, ActiveDialog::StashChanges) {
@@ -3131,7 +3143,7 @@ impl GitSparkApp {
             }
             AutomationNodeAction::ConfirmStashAndSwitch => {
                 let target_branch = match &self.nav.active_dialog {
-                    ActiveDialog::StashAndSwitch { target_branch } => target_branch.clone(),
+                    ActiveDialog::StashAndSwitch { target_branch, .. } => target_branch.clone(),
                     _ => {
                         return AutomationResponse::failure(
                             "stash-and-switch dialog is not active",

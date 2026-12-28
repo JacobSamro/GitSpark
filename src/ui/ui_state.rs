@@ -64,6 +64,7 @@ pub enum ActiveDialog {
     #[allow(dead_code)]
     StashAndSwitch {
         target_branch: String,
+        error: Option<String>,
     },
     RenameBranch {
         old_name: String,

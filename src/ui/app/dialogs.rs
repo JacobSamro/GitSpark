@@ -29,7 +29,9 @@ pub(super) fn render_active_dialog(
         ActiveDialog::CreateRepository => (560.0, 540.0),
         ActiveDialog::CloneRepository => (560.0, 390.0),
         ActiveDialog::DiscardChanges { .. } => (420.0, 230.0),
-        ActiveDialog::StashAndSwitch { .. } => (576.0, 360.0),
+        ActiveDialog::StashAndSwitch { error, .. } => {
+            (576.0, if error.is_some() { 430.0 } else { 360.0 })
+        }
         ActiveDialog::StashChanges => (500.0, 360.0),
         ActiveDialog::DiscardStash => (kit::dialog::DIALOG_WIDTH_WIDE, 400.0),
         ActiveDialog::PublishRepository => (
@@ -89,9 +91,16 @@ pub(super) fn render_active_dialog(
         ActiveDialog::DiscardChanges { paths } => {
             change_dialogs::render_discard_changes_dialog(paths, cx)
         }
-        ActiveDialog::StashAndSwitch { target_branch } => {
-            change_dialogs::render_stash_and_switch_dialog(app, target_branch, cx)
-        }
+        ActiveDialog::StashAndSwitch {
+            target_branch,
+            error,
+        } => change_dialogs::render_stash_and_switch_dialog(
+            app,
+            target_branch,
+            error.as_deref(),
+            window,
+            cx,
+        ),
         ActiveDialog::PublishRepository => {
             crate::ui::publish_dialog::render_publish_dialog(app, window, cx)
         }

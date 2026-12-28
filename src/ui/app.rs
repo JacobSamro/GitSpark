@@ -15,7 +15,10 @@ use gpui_component::tag::Tag;
 use gpui_component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 
 use crate::ai::AiClient;
-use crate::git::{GitClient, inferred_clone_directory_name, safe_repository_directory_name};
+use crate::git::{
+    BranchSwitchChangesMode, BranchSwitchOutcome, GitClient, inferred_clone_directory_name,
+    safe_repository_directory_name,
+};
 use crate::models::{
     AiProvider, AppSettings, BranchComparison, ChangeEntry, CommitInfo, CommitSuggestion,
     CreateRepositoryOptions, DiffEntry, GitIdentity, GitOperationKind,
@@ -73,6 +76,11 @@ pub(crate) enum AppEvent {
     RepoLoaded(PathBuf, Result<RepoSnapshot, String>),
     RepoRefreshed(PathBuf, Result<RepoSnapshot, String>, RepoRefreshReason),
     BranchSwitched(Result<RepoSnapshot, String>, String),
+    BranchSwitchWithChanges {
+        target_branch: String,
+        mode: BranchSwitchChangesMode,
+        outcome: BranchSwitchOutcome,
+    },
     BranchMerged(Result<RepoSnapshot, String>, String),
     CommitCreated(Result<RepoSnapshot, String>),
     CommitUndone(Result<RepoSnapshot, String>),
@@ -266,6 +274,8 @@ pub struct GitSparkApp {
     repo_filter_cursor: usize,
     worktree_filter_focus: FocusHandle,
     worktree_filter_cursor: usize,
+    pub(crate) branch_switch_error_focus: FocusHandle,
+    pub(crate) pending_branch_switch_error_focus: bool,
     /// Virtualized-diff list state. Three handles, not one: Changes, History,
     /// and the stash view can all show the SAME file path, and a shared
     /// handle would carry one view's scroll offset and measured heights
@@ -408,6 +418,8 @@ impl GitSparkApp {
             repo_filter_cursor: 0,
             worktree_filter_focus: cx.focus_handle(),
             worktree_filter_cursor: 0,
+            branch_switch_error_focus: cx.focus_handle(),
+            pending_branch_switch_error_focus: false,
             diff_list_changes: Default::default(),
             diff_list_history: Default::default(),
             diff_list_stash: Default::default(),

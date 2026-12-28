@@ -103,10 +103,11 @@ impl GitSparkApp {
                     self.messages.error_message.clear();
                 }
                 AppEvent::BranchSwitched(Err(err), branch) => {
-                    if branch_switch_needs_stash(&err) {
+                    if crate::git::branch_switch_needs_stash(&err) {
                         self.repo.switch_branch_bring_changes = false;
                         self.nav.active_dialog = ActiveDialog::StashAndSwitch {
                             target_branch: branch.clone(),
+                            error: None,
                         };
                         self.messages.error_message =
                             "Branch switch needs a clean working tree.".to_string();
@@ -114,6 +115,49 @@ impl GitSparkApp {
                         self.messages.error_message = format!("Branch switch failed: {err:#}");
                     }
                 }
+                AppEvent::BranchSwitchWithChanges {
+                    target_branch,
+                    mode,
+                    outcome,
+                } => match outcome {
+                    BranchSwitchOutcome::Switched { snapshot, warning } => {
+                        if let Some(snapshot) = snapshot {
+                            self.adopt_snapshot(snapshot);
+                        } else {
+                            self.request_repo_refresh(RepoRefreshReason::Watch, cx);
+                        }
+                        self.nav.active_dialog = ActiveDialog::None;
+                        self.repo.switch_branch_bring_changes = false;
+                        self.pending_branch_switch_error_focus = false;
+                        self.messages.status_message =
+                            format!("Switched to branch '{target_branch}'.");
+                        self.messages.error_message = warning.unwrap_or_default();
+                    }
+                    BranchSwitchOutcome::NotSwitched {
+                        error,
+                        changes_stashed,
+                        snapshot,
+                    } => {
+                        if let Some(snapshot) = snapshot {
+                            self.adopt_snapshot(snapshot);
+                        }
+                        self.messages.status_message = "Branch was not switched.".to_string();
+                        self.messages.error_message = format!("Branch switch failed: {error}");
+                        if changes_stashed {
+                            self.nav.active_dialog = ActiveDialog::None;
+                            self.repo.switch_branch_bring_changes = false;
+                            self.pending_branch_switch_error_focus = false;
+                        } else {
+                            self.repo.switch_branch_bring_changes =
+                                mode == BranchSwitchChangesMode::Bring;
+                            self.nav.active_dialog = ActiveDialog::StashAndSwitch {
+                                target_branch,
+                                error: Some(error),
+                            };
+                            self.pending_branch_switch_error_focus = true;
+                        }
+                    }
+                },
                 AppEvent::BranchMerged(Ok(snapshot), branch) => {
                     self.adopt_snapshot(snapshot);
                     self.messages.status_message = format!("Merged '{branch}'.");
@@ -1034,6 +1078,7 @@ impl GitSparkApp {
             self.repo.switch_branch_bring_changes = false;
             self.nav.active_dialog = ActiveDialog::StashAndSwitch {
                 target_branch: target,
+                error: None,
             };
             self.messages.error_message = "Branch switch needs a clean working tree.".to_string();
             cx.notify();
@@ -1054,39 +1099,22 @@ impl GitSparkApp {
     }
 
     pub(crate) fn stash_and_switch_branch(&mut self, target: String, cx: &mut Context<Self>) {
-        self.nav.active_dialog = ActiveDialog::None;
-        self.repo.switch_branch_bring_changes = false;
-
-        let Some(path) = self.repo_path().map(PathBuf::from) else {
-            self.messages.error_message = "No repository selected.".to_string();
-            cx.notify();
-            return;
-        };
-
-        let target = target.trim().to_string();
-        if target.is_empty() {
-            self.messages.error_message = "Choose a branch first.".to_string();
-            cx.notify();
-            return;
-        }
-
-        self.messages.status_message = format!("Stashing changes and switching to '{target}'...");
-        self.messages.error_message.clear();
-        let tx = self.event_tx.clone();
-        let git = GitClient::new();
-        thread::spawn(move || {
-            let res = git
-                .stash_all(&path)
-                .and_then(|_| git.switch_branch(&path, &target))
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(AppEvent::BranchSwitched(res, target));
-        });
-        cx.notify();
+        self.run_branch_switch_with_changes(target, BranchSwitchChangesMode::Leave, cx);
     }
 
     pub(crate) fn switch_branch_with_changes(&mut self, target: String, cx: &mut Context<Self>) {
+        self.run_branch_switch_with_changes(target, BranchSwitchChangesMode::Bring, cx);
+    }
+
+    fn run_branch_switch_with_changes(
+        &mut self,
+        target: String,
+        mode: BranchSwitchChangesMode,
+        cx: &mut Context<Self>,
+    ) {
         self.nav.active_dialog = ActiveDialog::None;
         self.repo.switch_branch_bring_changes = false;
+        self.pending_branch_switch_error_focus = false;
 
         let Some(path) = self.repo_path().map(PathBuf::from) else {
             self.messages.error_message = "No repository selected.".to_string();
@@ -1101,15 +1129,24 @@ impl GitSparkApp {
             return;
         }
 
-        self.messages.status_message = format!("Switching to '{target}' with changes...");
+        self.messages.status_message = match mode {
+            BranchSwitchChangesMode::Leave => {
+                format!("Stashing changes and switching to '{target}'...")
+            }
+            BranchSwitchChangesMode::Bring => {
+                format!("Switching to '{target}' with changes...")
+            }
+        };
         self.messages.error_message.clear();
         let tx = self.event_tx.clone();
         let git = GitClient::new();
         thread::spawn(move || {
-            let res = git
-                .switch_branch(&path, &target)
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(AppEvent::BranchSwitched(res, target));
+            let outcome = git.switch_branch_with_changes(&path, &target, mode);
+            let _ = tx.send(AppEvent::BranchSwitchWithChanges {
+                target_branch: target,
+                mode,
+                outcome,
+            });
         });
         cx.notify();
     }

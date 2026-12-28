@@ -80,6 +80,16 @@ impl Render for GitSparkApp {
             window.focus(&self.summary_focus);
         }
 
+        if self.pending_branch_switch_error_focus {
+            self.pending_branch_switch_error_focus = false;
+            if matches!(
+                &self.nav.active_dialog,
+                ActiveDialog::StashAndSwitch { error: Some(_), .. }
+            ) {
+                window.focus(&self.branch_switch_error_focus);
+            }
+        }
+
         let summary_focused = self.summary_focus.is_focused(window);
         let description_focused = self.description_focus.is_focused(window);
         let branch_filter_focused = self.branch_filter_focus.is_focused(window);

@@ -253,7 +253,7 @@ path. See 13.3.
 
 ## 11. "Bring my changes" branch switch can look like the button does nothing
 
-**Status:** Open
+**Status:** Fixed on `fix/branch-switch-bring-changes`.
 
 Repro: in a repo with modified tracked files, open the Switch Branch dialog,
 pick **Bring my changes to master**, and click **Switch Branch**. The dialog
@@ -268,21 +268,38 @@ would be overwritten by checkout*. That error matches
 sets `ActiveDialog::StashAndSwitch` again — the same dialog the user just
 confirmed reopens, which reads as a dead button.
 
-Fix the bring-changes flow: stash → switch → re-apply (pop) the stash, and
-restore it if the switch fails, instead of attempting a bare `git switch`.
-Surface failures in the dialog (or at least a visible error) rather than
-silently reopening it; the same applies when `git stash push -u` fails in the
-**Leave my changes** path, where the dialog closes and the error only reaches
-the status bar.
+Fix the bring-changes flow to follow GitHub Desktop: try a plain checkout
+first; if local changes would be overwritten, stash → switch → re-apply (pop)
+the stash. If the second switch fails after the stash was created, leave the
+stash in place rather than restoring it automatically. Surface failures in the
+dialog (or at least a visible error) rather than silently reopening it; the
+same applies when `git stash push -u` fails in the **Leave my changes** path,
+where the dialog closes and the error only reaches the status bar.
 
 On failure, keep focus inside the dialog, show the error there, and move focus
 to it or announce it so keyboard and screen-reader users notice it instead of
 the dialog silently closing or reopening.
 
+Implementation: `GitClient::switch_branch_with_changes` now returns a
+`BranchSwitchOutcome`. Bring first tries a plain switch; only when that fails
+because local changes would be overwritten does it create a temporary stash
+(without replacing an existing GitSpark stash), switch and pop that stash by
+SHA. As in GitHub Desktop, the temporary stash is associated with the target
+branch, so a conflicting pop (for example a file that exists only on the
+source branch) leaves the conflict and the stash visible on the new branch for
+manual resolution. If the second switch fails after the stash was created, the
+stash is not restored automatically; it stays in the repository, as in GitHub
+Desktop. If restoring after a successful switch conflicts or otherwise fails,
+the branch stays switched, the dialog closes and the warning says the changes
+remain in the stash; Leave failures after the stash was created behave the
+same way. Failures before any mutation keep the dialog open with the error
+inside it, and the error receives focus.
+
 Relevant code: `switch_branch_with_changes` and `stash_and_switch_branch` in
-`src/ui/app/operations.rs`, the `BranchSwitched(Err(..))` arm in
-`process_events`, `branch_switch_needs_stash` in `src/ui/app/helpers.rs`, and
-the `Switch Branch` button in `render_stash_and_switch_dialog`
+`src/ui/app/operations.rs`, `AppEvent::BranchSwitchWithChanges` in
+`src/ui/app.rs`, the outcome handling in `process_events`,
+`GitClient::switch_branch_with_changes` and `branch_switch_needs_stash` in
+`src/git.rs`, and `render_stash_and_switch_dialog`
 (`src/ui/app/change_dialogs.rs`).
 
 GitHub Desktop reference (`development`):
@@ -498,3 +515,38 @@ discard context-menu wiring and check alignment in both themes.
 
 The centre controls must also be reachable and operable from the keyboard,
 with visible focus and block selection, as part of 13.3.
+
+## 14. "Copy file path" and "Copy relative path" do not work in context menus
+
+**Status:** Open
+
+The file context menu items for copying a path do not put anything on the
+clipboard. Both `Copy file path` and `Copy relative path`/`Copy relative file
+path` (the exact label depends on the platform) are affected. Fix them in the
+Changes and commit-file context menus (`src/ui/changes_context_menu.rs`,
+`src/ui/commit_file_context_menu.rs`), make sure the copied absolute path is
+the full filesystem path and the relative path is relative to the repository
+root with the platform's separators, and cover both actions with automation
+or unit tests that read the clipboard back. Check the labels in
+`src/ui/labels.rs` and keep the existing automation actions in sync.
+
+## 15. Choose between repository tabs and GitHub Desktop's four toolbar blocks
+
+**Status:** Open
+
+Let the user choose how the `Current repository` area is presented, as a
+persisted preference:
+
+- **GitSpark / tabs:** repository tabs are the `Current repository` area. Inside
+  the active repository keep the current `Current worktree`, `Current branch`
+  and `Fetch origin` controls.
+- **GitHub Desktop:** replace the tabs with four blocks: `Current repository`,
+  `Current worktree`, `Current branch` and `Fetch origin`. Show
+  `Current worktree` only when the repository has more than one worktree.
+
+The two representations must expose the same repository tabs, worktree,
+branch and network actions with the same state, without changing the active
+repository, tab order, selected worktree, branch or pending network operation
+when switching. Keep the existing tabs as the default for now. Check both
+layouts in light/dark themes and at narrow widths, and keep stable automation
+IDs for the blocks and their menus.

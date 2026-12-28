@@ -266,13 +266,6 @@ fn spawn_shell_arg_command_with_shell(
         .map(|_| ())
 }
 
-pub(super) fn branch_switch_needs_stash(error: &str) -> bool {
-    let normalized = error.to_lowercase();
-    normalized.contains("would be overwritten by checkout")
-        || normalized.contains("would be overwritten by merge")
-        || normalized.contains("please commit your changes or stash them")
-}
-
 pub(super) fn identity_settings_focus_field_for(identity: &GitIdentity) -> SettingsField {
     let missing_name = identity.user_name.trim().is_empty();
 
