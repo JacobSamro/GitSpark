@@ -17,6 +17,10 @@ type ramp, and the build profiles. `src/ui/theme.rs` is those tokens made
 executable and `src/ui/kit/` is the components. Read `design.md` before any UI
 change: this file is the agent guide, that one is the spec.
 
+Use the canonical names in `docs/ui-glossary.md` for toolbar blocks, sidebar,
+workspace, pickers, splitters and the command block. Follow
+`docs/ui-development-process.md` for the reproduction and verification matrix.
+
 ## Core Rule
 
 Do not add more ad hoc UI to `src/ui/app.rs` when a reusable primitive or component should exist.
@@ -233,6 +237,17 @@ A UI change is not done unless:
 - geometry comes from tokens or helpers
 - lists use `uniform_list` for virtualization
 - `src/ui/app.rs` is simpler, not more crowded
+- the bug was reproduced with the exact layout, sidebar width, zoom, worktree
+  count, active tab and selected item that affect it
+- the after-check shows the previously wrong element, not only its surrounding
+  window, and both normal and boundary states were checked where relevant
+
+## Local build lock
+
+In this project the user has authorized stopping a running `gitspark.exe` when
+it blocks rebuilding `target\debug\gitspark.exe`. Close only that GitSpark
+instance, rebuild, then relaunch it if it was open. Do not rename the
+executable as the routine workaround.
 
 
 ## Releasing
