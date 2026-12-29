@@ -1,7 +1,7 @@
 # GitSpark Plans
 
-Working list of follow-ups agreed with the user. Not a release changelog —
-items move here until they are implemented, then they land in `CHANGELOG.md`.
+Working list of open follow-ups agreed with the user. Implemented and fixed
+items are recorded in `CHANGELOG.md` and removed from this list.
 
 ## Goals
 
@@ -14,6 +14,69 @@ The through-line for every item on this list is:
 When several solutions are possible, prefer the one that advances these three
 goals. GitHub Desktop is the reference for behaviour and visual language, not
 something to copy blindly: port the intent, not the implementation.
+
+## Priority order
+
+Reviewed 2026-12-29. This is the working order for the open items, based on
+user impact, risk and dependencies; item numbers refer to the sections below.
+It is not a release commitment: a confirmed crash or data-loss bug always
+goes to P0. Revisit the order after each release.
+
+### P0 — do first
+
+1. **2.1 — Windows snap/taskbar check.** Verify the frameless window quickly.
+   If snap or taskbar behaviour is broken, fix it before further
+   window-chrome polish.
+
+### P1 — core UX and accessibility
+
+2. **10.3, phase 1 — keyboard audit and shared focus primitives.** Start the
+   audit in parallel with P0 and build the shared focus-ring, roving-focus,
+   overlay and dialog-focus pieces. Use them in 2.2, 3, 7, 8, 10.2, 10.4 and
+   11 as those items are touched; full app coverage then proceeds
+   incrementally rather than as a retrofit at the end.
+3. **8 — Switch Branch dialog.** Fix the joined radio group, the
+   Windows/Linux primary-button order and the keyboard/focus behaviour.
+4. **3 — Configure commit options.** Restore the commit-form gear with a
+   GitHub Desktop-style options popover and keyboard support.
+5. **10.4 — Split-diff selection.** Move selection controls to the centre
+   gutter for both columns and support selecting a whole block of changes.
+6. **10.2 — Line/block discard actions.** Implement only after the selection
+   model in 10.4 is settled; this needs an explicit discussion and thorough
+   tests for partial-hunk and mixed-block cases.
+7. **7 — Publish branch split button and dropdown geometry.** Match GitHub
+   Desktop's split-button shape and align the Fetch origin dropdown with its
+   button.
+8. **11 — Copy file path and Copy relative path.** The file context-menu copy
+   actions do not put anything on the clipboard; small, user-visible
+   correctness bug.
+9. **10.1 — Committer avatar.** Small, low-risk parity improvement; ship it
+   together with one of the commit/diff PRs if convenient.
+
+### P2 — after the core flows are stable
+
+- **9 — Measurement.** Continue the performance baseline and close the open
+  gaps; use the results to choose any further speed or memory work.
+- **1 — Theme visual comparison.** Compare both families and all appearance
+  values with GitHub Desktop and fix the remaining surface differences.
+- **13 — Diff selection, history display and appearance follow-ups.** Text
+  selection in diffs, Unified/Split for History commit diffs, font settings in
+  Appearance, the copy-SHA tooltip and the diff change-status icon.
+- **14 — Repository result caching.** Make the UI show the previous result
+  during background synchronization and make empty-repository/no-diff states
+  while changes exist as rare as possible. Audit GitHub Desktop's caching,
+  refresh scheduling and invalidation first; measure with 9.
+- **12 — Changes tab count badge.** Fix the count bubble background in the
+  GitHub Desktop light theme.
+- **2.2 — Menu-bar follow-ups.** Decide the remaining menu items and whether
+  Linux gets client-side window controls.
+- **15 — Force push Recommended state.** Wire the GitHub Desktop
+  `Recommended` state when amend/rebase/squash/reorder support lands.
+
+### P3 — visual polish
+
+- **4, 5, 6 — Network and chrome polish.** Fetch progress bar, smooth stop of
+  the Fetch rotation, and dimming the menu bar when the window is inactive.
 
 ## Workflow
 
@@ -36,82 +99,44 @@ something to copy blindly: port the intent, not the implementation.
 - The GitHub Desktop theme is being developed on
   `feat/github-desktop-theme`.
 
-## 1. Crash when adding a repository
+## 1. Theme visual comparison
 
-**Status:** Fixed
+**Status:** Open
 
-The app quit after clicking **+** (top-right) and opening the folder picker.
-Cause: `rfd`'s synchronous `pick_folder()` ran on the UI thread and spun the
-OS dialog's message loop there. When a repository load or the update-check
-timer completed while the dialog was open, Windows dispatched GPUI's queued
-work back into the app, a re-entrant `AppCell::borrow_mut` panicked, and the
-panic crossing the window procedure aborted the process (`0xC0000409`).
+The GitHub Desktop theme family and its tokens are implemented; see
+`CHANGELOG.md`. Remaining work: compare both theme families and all three
+appearance values (Light, Dark, System) side by side with the installed GitHub
+Desktop, especially the toolbar/title-bar composition in the light theme.
+Fix the remaining surface differences and verify both families in the native
+app.
 
-The folder picker now uses `rfd::AsyncFileDialog`, which runs the dialog on its
-own thread and resolves back onto the UI thread once the user chooses a folder.
-This applies to add repository, the Create/Clone "Choose…" buttons and Add
-worktree.
+## 2. Menu-bar and window-chrome follow-ups
 
-## 2. Add themes that match GitHub Desktop
+**Status:** Open
 
-**Status:** Implemented and under visual refinement (`feat/github-desktop-theme`)
+The GitHub Desktop-style menu strip (`File`, `Edit`, `View`, `Repository`,
+`Branch`, `Help`) is implemented; see `CHANGELOG.md`. Remaining work:
 
-GitHub Desktop itself ships **Light**, **Dark**, and **System** (following the
-OS); its palettes come from `app/styles/_variables.scss` (light) and
-`app/styles/themes/_dark.scss` (dark). GitSpark now keeps its Zed One family
-and adds **GitHub Desktop** as a second theme family: Settings ▸ Appearance has
-a Theme family picker (Zed One / GitHub Desktop) alongside the existing
-Light / Dark / System switch. The family is persisted in
-`AppSettings.theme_family` and is orthogonal to `appearance`.
+### 2.1 Windows snap/taskbar check
 
-Implemented:
-- `src/ui/theme.rs` gained `ThemeFamily`; every family-dependent token picks
-  per family and arm, and the GitHub Desktop values are transcribed from the
-  source SCSS (Primer v4 resolved).
-- The GitHub Desktop light toolbar stays dark, with dedicated
-  `toolbar_text()` / `toolbar_text_muted()` tokens; the toolbar, title bar,
-  repo tabs, update indicator and repo-selector header follow those.
-- Settings ▸ Appearance has the new family picker, the appearance cards preview
-  the active family, and automation exposes `settings-theme-family-zed` /
-  `settings-theme-family-github-desktop`.
-- `design.md` §13.1 and `AGENTS.md` document the mapping; `CHANGELOG.md`
-  records the change.
+**Status:** Open
 
-Visual pass against the installed GitHub Desktop 4.0.1 (dark and light) found
-and fixed a second surface-mapping mistake: GitHub Desktop's sidebar, dialogs,
-changes headers, commit form and inputs are not all `--box-background-color`.
-The sidebar/dialog surface is `--background-color`, the changes header and
-commit form are `--box-alt-background-color`, and inputs are
-`--box-background-color`; the tokens now distinguish those. Windows now draws
-its own title strip instead of the native one (see item 3), so the pale system
-frame that did not follow the app is gone.
+Verify snap and taskbar behaviour of the frameless window. If it is broken,
+fix it before further window-chrome polish.
 
-Still to do: compare both families and all three appearance values side by side
-with GitHub Desktop after the next build, especially the toolbar/title-bar
-composition in the light theme.
+### 2.2 Menu layout and Linux window controls
 
-## 3. GitHub Desktop-style menu bar in the window chrome
+**Status:** Open
 
-**Status:** Implemented on `feat/github-desktop-theme` — visual refinement ongoing
-
-Windows and Linux now draw the GitHub Desktop menu strip (`File`, `Edit`,
-`View`, `Repository`, `Branch`, `Help`) as the top row of the client area.
-On Windows the native title bar is gone and custom minimize / maximize-restore
-/ close buttons live at the right end of that strip; repository tabs moved to
-their own row below. Settings moved to `File ▸ Options` (macOS keeps its app
-menu), and Windows/Linux primary shortcuts now use `Ctrl` instead of `Win`.
-
-Remaining polish:
-- decide how much of GitHub Desktop's menu layout to mirror item by item
-  (e.g. `Find` in Edit, `Worktrees` in View);
-- keyboard navigation of the top-level menu bar (Alt/arrows, Home/End,
-  Enter/Space, Escape; focus returns to the invoking control), as part of
-  the app-wide keyboard work in 13.3;
-- check Windows snap/taskbar behaviour of the frameless window;
-- decide whether Linux should also use client-side window controls (currently
+- Decide how much of GitHub Desktop's menu layout to mirror item by item
+  (for example `Find` in Edit, `Worktrees` in View).
+- Decide whether Linux should also use client-side window controls (currently
   it keeps the window manager's frame and only adds the menu row).
+- Keyboard navigation of the top-level menu bar (Alt/arrows, Home/End,
+  Enter/Space, Escape; focus returns to the invoking control) is part of
+  10.3.
 
-## 4. Configure commit options (the gear in the commit form)
+## 3. Configure commit options (the gear in the commit form)
 
 **Status:** Open
 
@@ -124,9 +149,9 @@ put the gear back there.
 The popover must also be fully keyboard-operable: the gear is reachable by
 Tab, Enter/Space/ArrowDown opens the popover, focus moves into it, its options
 are navigable with the arrow keys, Escape closes it and focus returns to the
-gear. See 13.3.
+gear. See 10.3.
 
-## 5. Progress bar on the Fetch origin button
+## 4. Progress bar on the Fetch origin button
 
 **Status:** Open
 
@@ -137,7 +162,7 @@ Fetch, and the visual does not match GitHub Desktop's button background bar.
 Make the progress treatment consistent for Fetch, Pull, Push, Publish branch
 and Publish repository, using GitHub Desktop's appearance as the reference.
 
-## 6. Smoothly stop the Fetch rotation animation
+## 5. Smoothly stop the Fetch rotation animation
 
 **Status:** Open
 
@@ -148,7 +173,7 @@ back to 0° (or otherwise ease it out) instead of abruptly removing the
 animation, and make sure the same treatment applies when switching between
 Fetch/Pull/Push states.
 
-## 7. Dim menu-bar text when the window is inactive
+## 6. Dim menu-bar text when the window is inactive
 
 **Status:** Open
 
@@ -158,7 +183,7 @@ currently keeps the active-window colours. Track window activation and apply
 the inactive/muted menu-bar text colour (including hover/open states) to match
 GitHub Desktop.
 
-## 8. Publish branch split button and dropdown geometry
+## 7. Publish branch split button and dropdown geometry
 
 **Status:** Open
 
@@ -173,29 +198,9 @@ states.
 Both halves must be reachable and operable from the keyboard. Opening the
 dropdown moves focus into it, arrow keys/Enter choose an item, Escape closes
 it and returns focus to the button. The overlay and focus behaviour is part
-of 13.3.
+of 10.3.
 
-## 9. Current Worktree dropdown covers the panel splitter
-
-**Status:** Fixed on `feat/gd-toolbar-layout`.
-
-When the Current Worktree dropdown is open, a horizontal/vertical line —
-probably the resizable-panel grid splitter — can render across the dropdown
-instead of behind it. Check the overlay z-order and hit-testing against the
-splitter, and make the dropdown render above the splitter (or temporarily
-disable the splitter while the picker is open) without breaking window
-resizing or dropdown dismissal.
-
-Keyboard access is part of the same fix: opening the dropdown moves focus into
-it, Escape closes it and returns focus to the Current Worktree control, and
-the splitter must not intercept keys or paint over focused content. See 13.3.
-
-Implementation: the Current Worktree overlay is now mounted on the window
-root, above the resizable panels and splitter, in both toolbar layouts.
-Opening it still focuses the filter; Escape closes it and returns focus to the
-Current Worktree toolbar section.
-
-## 10. Switch Branch dialog should match GitHub Desktop styling and button order
+## 8. Switch Branch dialog should match GitHub Desktop styling and button order
 
 **Status:** Open
 
@@ -254,91 +259,9 @@ Keyboard and focus behaviour is part of the same pass: give the radio group a
 single tab stop with arrow-key movement, keep Tab focus inside the modal,
 Escape cancels, focus returns to the control that opened the dialog, and
 keyboard activation of both options and footer buttons matches the mouse
-path. See 13.3.
+path. See 10.3.
 
-## 11. "Bring my changes" branch switch can look like the button does nothing
-
-**Status:** Fixed on `fix/branch-switch-bring-changes`.
-
-Repro: in a repo with modified tracked files, open the Switch Branch dialog,
-pick **Bring my changes to master**, and click **Switch Branch**. The dialog
-closes and immediately comes back, the branch does not change, and the only
-feedback is the status-bar line `Branch switch needs a clean working tree.`
-
-Cause: `switch_branch_with_changes` runs a plain `git switch master`. When a
-local file also differs between branches (for example `PLANS.md` after editing
-it against a different `master` copy), git refuses with *Your local changes …
-would be overwritten by checkout*. That error matches
-`branch_switch_needs_stash`, so the `AppEvent::BranchSwitched` error handler
-sets `ActiveDialog::StashAndSwitch` again — the same dialog the user just
-confirmed reopens, which reads as a dead button.
-
-Fix the bring-changes flow to follow GitHub Desktop: try a plain checkout
-first; if local changes would be overwritten, stash → switch → re-apply (pop)
-the stash. If the second switch fails after the stash was created, leave the
-stash in place rather than restoring it automatically. Surface failures in the
-dialog (or at least a visible error) rather than silently reopening it; the
-same applies when `git stash push -u` fails in the **Leave my changes** path,
-where the dialog closes and the error only reaches the status bar.
-
-On failure, keep focus inside the dialog, show the error there, and move focus
-to it or announce it so keyboard and screen-reader users notice it instead of
-the dialog silently closing or reopening.
-
-Implementation: `GitClient::switch_branch_with_changes` now returns a
-`BranchSwitchOutcome`. Bring first tries a plain switch; only when that fails
-because local changes would be overwritten does it create a temporary stash
-(without replacing an existing GitSpark stash), switch and pop that stash by
-SHA. As in GitHub Desktop, the temporary stash is associated with the target
-branch, so a conflicting pop (for example a file that exists only on the
-source branch) leaves the conflict and the stash visible on the new branch for
-manual resolution. If the second switch fails after the stash was created, the
-stash is not restored automatically; it stays in the repository, as in GitHub
-Desktop. If restoring after a successful switch conflicts or otherwise fails,
-the branch stays switched, the dialog closes and the warning says the changes
-remain in the stash; Leave failures after the stash was created behave the
-same way. Failures before any mutation keep the dialog open with the error
-inside it, and the error receives focus.
-
-Relevant code: `switch_branch_with_changes` and `stash_and_switch_branch` in
-`src/ui/app/operations.rs`, `AppEvent::BranchSwitchWithChanges` in
-`src/ui/app.rs`, the outcome handling in `process_events`,
-`GitClient::switch_branch_with_changes` and `branch_switch_needs_stash` in
-`src/git.rs`, and `render_stash_and_switch_dialog`
-(`src/ui/app/change_dialogs.rs`).
-
-GitHub Desktop reference (`development`):
-
-- The flow is driven by an explicit `UncommittedChangesStrategy`:
-  `AskForConfirmation` (show this dialog), `StashOnCurrentBranch` (Leave),
-  `MoveToNewBranch` (Bring). A dialog that already has the user's choice
-  passes the strategy explicitly and skips the prompt. See
-  [uncommitted-changes-strategy.ts](https://github.com/desktop/desktop/blob/development/app/src/models/uncommitted-changes-strategy.ts)
-  and
-  [app-store.ts](https://github.com/desktop/desktop/blob/development/app/src/lib/stores/app-store.ts#L5219-L5401).
-- **Leave** (`checkoutAndLeaveChanges`): create a stash for the current branch,
-  drop the previous associated stash, then check out.
-- **Bring** (`checkoutAndBringChanges`): first try a plain checkout. Only if
-  it fails with the specific "local changes would be overwritten" error, create
-  a stash entry, check out, then `popStashEntry`. If creating the stash fails,
-  surface the original checkout error. This is the behaviour item 11 needs.
-- If the target branch is already checked out in another worktree, GD switches
-  to that worktree instead of trying to check it out here, and asks to remove
-  a prunable worktree
-  ([app-store.ts](https://github.com/desktop/desktop/blob/development/app/src/lib/stores/app-store.ts#L5248-L5267)).
-  Relevant because GitSpark already has worktrees and multiple tabs.
-- On detached HEAD / unborn / protected branch GD forces `MoveToNewBranch`
-  instead of asking.
-- Checkout failures are surfaced as a `CheckoutError` with a retry action; the
-  repository is refreshed on both success and failure, and checkout reports
-  progress via `git checkout --progress`
-  ([checkout.ts](https://github.com/desktop/desktop/blob/development/app/src/lib/git/checkout.ts#L105-L149)).
-- Stash creation passes the untracked-file list explicitly rather than using a
-  blanket flag
-  ([compute](https://github.com/desktop/desktop/blob/development/app/src/lib/stores/app-store.ts#L11095-L11101),
-  [git/stash.ts](https://github.com/desktop/desktop/blob/development/app/src/lib/git/stash.ts)).
-
-## 12. Measure GitSpark against GitHub Desktop
+## 9. Measure GitSpark against GitHub Desktop
 
 **Status:** In progress
 
@@ -387,7 +310,7 @@ Open gaps:
   occasional `[Timing]` action lines, so they are a qualitative cross-check,
   not a latency distribution.
 
-## 13. GitHub Desktop-style commit, diff and keyboard interactions
+## 10. GitHub Desktop-style commit, diff and keyboard interactions
 
 **Status:** Open
 
@@ -395,7 +318,7 @@ Follow-ups for the commit-message and diff surfaces, plus app-wide keyboard
 navigation. Use GitHub Desktop as the behavioural and visual reference where
 it is sound, and platform accessibility conventions as the baseline.
 
-### 13.1 Show the committer's avatar in the commit message block
+### 10.1 Show the committer's avatar in the commit message block
 
 Add the avatar of the person making the commit to the commit message block,
 as GitHub Desktop does. The avatar must correspond to the committer (not a
@@ -403,7 +326,7 @@ generic placeholder or the repository owner) and update when the active
 committer or repository changes. Check the layout in both themes and keep a
 stable automation ID for the avatar.
 
-### 13.2 Line- and block-level discard actions in the diff
+### 10.2 Line- and block-level discard actions in the diff
 
 **Status:** Open — discuss the interaction before implementing.
 
@@ -416,9 +339,9 @@ modifications, or a mixed block containing both deletions and additions.
 Define selection semantics, the exact menu labels for each case, how partial
 hunks are applied to the index/working tree without touching unselected
 changes, confirmation/undo behaviour, and keyboard access to the same
-actions. Keyboard activation of these actions is part of 13.3.
+actions. Keyboard activation of these actions is part of 10.3.
 
-### 13.3 Keyboard navigation and visible focus across the whole app
+### 10.3 Keyboard navigation and visible focus across the whole app
 
 **Status:** Open — audit and interaction design before implementation.
 
@@ -487,9 +410,9 @@ Diff-specific requirements:
 - Diff content is one region of this model. It has a visible focus indicator
   on the focused line or block, distinct from change selection; arrows,
   PageUp/PageDown, Home/End and Ctrl+Home/End move focus and keep it scrolled
-  into view. Space/Enter toggles the focused change in line with 13.4, and
+  into view. Space/Enter toggles the focused change in line with 10.4, and
   the context-menu gesture opens the discard actions for the focused line or
-  block in line with 13.2.
+  block in line with 10.2.
 - After a discard or any diff refresh, focus lands on the nearest remaining
   line/block with a consistent selection instead of disappearing. The centre
   selection controls in split view are reachable and operable from the
@@ -506,7 +429,7 @@ Implementation and verification:
   or mouse-only action. Spot-check the same flows with a native screen
   reader and document intentional shortcuts.
 
-### 13.4 Split diff: selection controls and block selection at the centre
+### 10.4 Split diff: selection controls and block selection at the centre
 
 **Status:** Open — discuss the interaction before implementing.
 
@@ -519,9 +442,9 @@ whole block of changes, not just individual lines. Preserve the existing
 discard context-menu wiring and check alignment in both themes.
 
 The centre controls must also be reachable and operable from the keyboard,
-with visible focus and block selection, as part of 13.3.
+with visible focus and block selection, as part of 10.3.
 
-## 14. "Copy file path" and "Copy relative path" do not work in context menus
+## 11. "Copy file path" and "Copy relative path" do not work in context menus
 
 **Status:** Open
 
@@ -535,71 +458,7 @@ root with the platform's separators, and cover both actions with automation
 or unit tests that read the clipboard back. Check the labels in
 `src/ui/labels.rs` and keep the existing automation actions in sync.
 
-## 15. Choose between repository tabs and GitHub Desktop's four toolbar blocks
-
-**Status:** Implemented on `feat/gd-toolbar-layout`.
-
-Let the user choose how the `Current repository` area is presented, as a
-persisted preference:
-
-- **GitSpark / tabs:** repository tabs are the `Current repository` area. Inside
-  the active repository keep the current `Current worktree`, `Current branch`
-  and `Fetch origin` controls.
-- **GitHub Desktop:** replace the tabs with four blocks: `Current repository`,
-  `Current worktree`, `Current branch` and `Fetch origin`. Show
-  `Current worktree` only when the repository has more than one worktree.
-  The `Current repository` block spans the Changes/History sidebar width, so
-  it stays aligned with that sidebar when resized. The remaining blocks use
-  GitHub Desktop's resizable widths instead of stretching across the rest of
-  the row.
-
-The sidebar uses the same width model in both layouts rather than a fixed
-maximum: it defaults to 250px, has a 220px minimum, and its maximum is the
-window width minus the space needed by the right toolbar. In Tabs that is the
-existing branch + divider + network total (532px). In GitHub Desktop the
-three right blocks use GitHub Desktop's resizable widths:
-
-- worktree, branch and network default to 230px each and are resizable from
-  their right edge; their minimums and maximums are derived from the space
-  left after the sidebar, with worktree priority first, branch second and
-  network last;
-- the sidebar limit is computed from the effective widths of those right
-  blocks, so a block the user widened is preserved rather than squeezed or
-  clipped when the sidebar reaches its maximum; those widths are computed
-  once for the window and not recomputed while the sidebar moves, so block
-  boundaries do not shift at the limit;
-- GD widths are CSS-like logical pixels and scale with the app zoom;
-- dragging an edge stores the width, a double-click resets that block to its
-  230px default (250px for the sidebar), and window resizing re-constrains the
-  displayed widths without discarding the stored value.
-
-Appearance also gets an independent **Dropdown Menus** preference:
-
-- **Compact** keeps the existing capped picker heights (the default).
-- **GitHub Desktop** makes `Current repository`, `Current worktree` and
-  `Current branch` open down to the status bar, which stays visible; `Fetch
-  origin` stays content-sized because it is a multi-option menu, not a foldout.
-  In this mode, when Repository Display is also GitHub Desktop, the
-  `Current repository` dropdown is exactly as wide as the Changes/History
-  sidebar. In Tabs layout, or in Compact menu mode, it keeps its current fixed
-  width. In both Compact and GitHub Desktop menu modes the `Fetch origin`
-  dropdown's left edge aligns with the start of the network toolbar block
-  (where `Pull origin` / `Push origin` / `Fetch origin` begins), not with the
-  caret.
-
-Appearance also gets an independent **Menu Backdrop** preference: **Off**
-keeps the transparent backdrop (the default), while **GitHub Desktop** dims
-the content behind any open toolbar menu. The dimming matches GitHub Desktop:
-40% black in the light arm and 50% black in the dark arm.
-
-The two representations must expose the same repository tabs, worktree,
-branch and network actions with the same state, without changing the active
-repository, tab order, selected worktree, branch or pending network operation
-when switching. Keep the existing tabs as the default for now. Check both
-layouts in light/dark themes and at narrow widths, and keep stable automation
-IDs for the blocks and their menus.
-
-## 16. Changes tab count badge has the wrong background in GitHub Desktop light theme
+## 12. Changes tab count badge has the wrong background in GitHub Desktop light theme
 
 **Status:** Open
 
@@ -616,61 +475,169 @@ Add a dedicated tab-counter background token matching GitHub Desktop's light
 badges and tags. Check the tab headers in both themes and the light/dark arms,
 including zero and 300+ counts.
 
-## 17. Grid splitter should keep capture when the pointer overshoots a limit
+## 13. Diff text selection, history display and appearance follow-ups
 
-**Status:** Implemented on `feat/gd-toolbar-layout`.
+**Status:** Open
 
-When a sidebar or toolbar-block splitter reaches its minimum or maximum while
-the mouse button is still held, the drag must not lose focus in the now
-unreachable area and must stop trying to move the boundary. Moving the pointer
-back must not move the splitter immediately: the drag resumes only once the
-pointer reaches the boundary position where the limit was first hit. The same
-sticky-limit behavior applies to both sidebar and right toolbar-block handles,
-including zoomed and Tabs layouts. Do not let the pointer overshoot produce a
-jump or a dead zone after the pointer is back inside the movable range.
+Follow-ups from a review of the diff and history surfaces against GitHub
+Desktop. They complement 10.2 and 10.4: those deal with choosing changes via
+checkboxes/centre-gutter controls for include/discard, while 13.1 is ordinary
+text selection and copying of the displayed diff.
 
-## 18. Toolbar dropdown corners and command-block alignment
+### 13.1 Select and copy displayed text in diffs (Changes and History, Unified and Split)
 
-**Status:** Implemented on `feat/gd-toolbar-layout`.
+Allow selecting the text rendered in diffs with the mouse (click-drag,
+double-click a word, and the usual platform selection gestures) in file diffs
+in both **Changes** and **History**, and in both **Unified** and **Split**
+display. Selected text gets the theme's selection highlight, and the selection
+is cleared when the file, commit or view mode changes.
 
-Normalize all toolbar pickers — Current repository, Current worktree, Current
-branch and the command-block menu — around the Dropdown Menus preference:
+Copying the selection with the platform shortcut (Ctrl+C / Cmd+C) puts the
+selected diff text on the clipboard. Decide explicitly whether line numbers and
+diff prefix characters (`+`/`-`/space) are included; default to copying only
+the code/content text. Text selection must not trigger the line-inclusion
+checkboxes or the discard/menu gestures from 10.2 and 10.4, and drag-select
+must not be mistaken for a block/line selection. Works in read-only History
+diffs as well as working-tree Changes.
 
-In **GitHub Desktop** menu mode every toolbar picker is square: no rounded
-corners anywhere. In **Compact** mode rounded corners are allowed only on the
-bottom edge; top corners stay square. This applies to Current Branch as well,
-which previously stayed fully square, while the other panels were rounded on
-all corners.
+### 13.2 Configure Unified/Split for History commit diffs
 
-Where a panel is rounded, clip its hover rows/backgrounds to the panel shape
-so hovering an item cannot leave a small dot in a rounded corner. The command
-block menu (`Fetch origin` / `Pull origin` / `Push origin`) must have its left
-edge exactly aligned with the start of that block in both menu modes and both
-toolbar layouts, not with its caret and not one pixel to the right. In Tabs the
-vertical divider must occupy its 1px layout slot, and the Current Branch
-section's 300px width must live on a plain wrapper (the section itself owns
-`flex_1` and otherwise collapses to its content width), so the block position
-and the dropdown anchor use the same coordinate.
+When viewing a commit's changed files in **History**, add the same Unified /
+Split display choice that GitHub Desktop offers in its diff options (gear)
+menu, so History commit diffs are not stuck in one mode. Reuse the shared
+diff-display preference and the Changes diff-options control; the chosen mode
+applies immediately, persists across restarts and is shared (or documented as
+separate) between Changes and History. Expose stable automation IDs and verify
+both modes in both themes.
 
-## 19. Force push from the command-block menu
+### 13.3 Change-status icon in the diff header after the settings button
 
-**Status:** Implemented on `feat/force-push` for the `Available` state. The
-`Recommended` state remains for the future amend/rebase/squash/reorder work.
+Add GitHub Desktop's file change-status icon to the diff header, placed after
+the diff settings/gear button, as in GitHub Desktop's `DiffHeader`. The glyph
+and colour must reflect the file's change type (added, modified, deleted,
+renamed, copied, conflicted, etc.), with a tooltip naming the status, in both
+Changes and History and in both display modes. Keep a stable automation ID.
 
-The command-block menu must expose GitHub Desktop's force-push behavior:
+### 13.4 "Copy the full SHA" tooltip on copy buttons
 
-- Force push is available only for a tracked branch that has actually
-  diverged from its upstream: upstream exists, `ahead > 0` and `behind > 0`.
-  A branch that is only ahead or only behind must not offer it.
-- In the `Available` state the main command remains `Pull <remote>` when the
-  branch is behind, and the menu adds `Force push <remote>` with the
-  description “Overwrite any changes on <remote> with your local changes”.
-- The menu item opens a destructive confirmation dialog explaining that the
-  remote history will be rewritten and collaborators will need to reset.
-- The operation must use `git push --force-with-lease --follow-tags <remote>`,
-  never bare `--force`; a stale remote-tracking ref must be rejected rather
-  than silently overwriting unseen remote commits.
-- GitHub Desktop's `Recommended` state after amending/rebasing a pushed commit
-  changes the main button to `Force push <remote>` with the menu containing
-  only Fetch. GitSpark does not implement amend/rebase/squash/reorder yet;
-  wire that recommendation when those operations land.
+Add the GitHub Desktop tooltip **"Copy the full SHA"** to the copy button
+(currently seen on commits in History), and to every other copy-full-SHA
+control in the app. The tooltip appears on hover and on keyboard focus, the
+button has an accessible name, and activating it still copies the full commit
+SHA to the clipboard. Verify the tooltip placement and keyboard path in both
+themes.
+
+### 13.5 Font settings in Appearance
+
+Add font configuration to **File ▸ Options ▸ Appearance**: choose the UI font
+family and base font size, with an optional separate monospace font for diffs
+if that is useful. Persist the choices in `AppSettings`, apply them across the
+app (including diff content), keep `system-ui` at 12px as the default per
+`design.md`, and provide a way to reset to defaults. Expose stable automation
+IDs and verify the settings in both theme families and light/dark appearance.
+
+## 14. Cache repository-derived results like GitHub Desktop
+
+**Status:** Open — investigate GitHub Desktop first, then implement.
+
+**Primary goal:** make situations where GitSpark displays an empty repository
+or shows no changes/diff files while changes actually exist as rare as
+possible. The UI must not present "no changes" (or an empty diff list) merely
+because the git result has not arrived yet; it should show the last known
+result immediately and reconcile it with fresh data in the background. While
+that background synchronization is in progress, keep the previous result on
+screen and show a subtle synchronization indicator — in the status bar and in
+the command block, following GitHub Desktop's refreshing/background-progress
+presentation — instead of replacing the content with a spinner or an empty
+state.
+
+The secondary goal is for switching repositories, tabs, commits and filter
+states to feel instant: repository-derived results such as diff counts,
+changed-file stats and similar aggregates should not make the UI wait on git
+every time the view appears. Compare GitHub Desktop's approach with GitSpark's
+current one, then implement the caching layer that delivers both goals without
+showing stale data.
+
+### 14.1 Audit GitHub Desktop
+
+Inspect the GitHub Desktop source (development branch) to answer:
+- Which repository-scoped results are cached or retained in memory (working
+  directory status, changed files and their diff stats/counts, history/commit
+  data, ahead/behind, branch and remote state, etc.), where they live (stores,
+  models, data-store helpers) and how long they survive.
+- Is the cache per repository, per tab/worktree, per window or global? Is
+  anything persisted across restarts, and if so how is its validity checked?
+- How are values refreshed — on repository selection, tab/view switch,
+  window focus, filesystem watcher events, git operation completion, timers
+  or a periodic schedule, or manual refresh? Note any debouncing, coalescing,
+  cancellation and stale-while-revalidate behaviour.
+- What invalidates or evicts entries: repository/working-tree mutations,
+  branch/HEAD/worktree changes, config changes, background fetch/pull,
+  external edits, repository removal, memory pressure/LRU limits?
+- How does GitHub Desktop compute diff counts/stats efficiently in the first
+  place (e.g. one combined git invocation or incremental updates), and what
+  does it deliberately not cache?
+
+Record the findings here before choosing the design, with file references to
+the GitHub Desktop implementation.
+
+### 14.2 Compare with GitSpark
+
+Use the perf tooling from 9 and `GITSPARK_TRACE_GIT=1` to record which
+repository-derived queries GitSpark repeats during repository/tab/commit/file
+switches and snapshots, how many git calls land on the main thread and what
+they cost. Identify the results that dominate the perceived delay (diff counts
+are the first candidate) and where the UI blocks on them.
+
+### 14.3 Implement caching and invalidation
+
+Design and implement a repository-scoped cache for the chosen results, starting
+with diff counts and changed-file stats:
+- load from cache instantly when a view opens, then refresh in the background
+  (stale-while-revalidate); keep showing the previous result until fresh data
+  arrives and indicate the in-progress synchronization in the status bar and
+  in the command block, GitHub Desktop-style, without blocking interaction;
+- distinguish "not loaded/refreshing yet" from "genuinely empty": never commit
+  to an empty-repository or no-diff state while a query that could find changes
+  is still pending, and never let a cache miss flash the empty state;
+- deduplicate and coalesce concurrent requests for the same key, cancel
+  obsolete in-flight work on repo/branch/commit switch, and never block the
+  frame thread on git;
+- define explicit invalidation triggers (git mutation completion, filesystem
+  watcher events, branch/HEAD/worktree switch, repository refresh, config or
+  external-state change, repository removal) and keep the key granular enough
+  that an operation invalidates only what it affects;
+- bound memory and evict old entries, and decide whether anything is persisted
+  across restarts with validation against the repository state;
+- if a scheduled refresh is useful, justify the interval and make it cheap,
+  cancellable and inactive for repositories that are not visible.
+
+If a background refresh fails, keep the last known result visible and surface
+the failure through the status/indicator instead of falling back to an empty
+repository state.
+
+Correctness comes first: a cached count must match fresh git output after
+every mutation, including external edits and worktree/branch switches. Add
+tests for invalidation, coalescing and stale-read races, and expose the cache
+state through automation where useful.
+
+### 14.4 Verify
+
+Re-run the measurements from 9 before/after: repository open, tab/commit/file
+switch, snapshot cost and git calls on the main thread. Confirm the cached
+views render immediately, values converge to the correct fresh data, and there
+is no regression in idle memory or background git activity. Also verify
+explicitly that opening/switching to a repository with real changes does not
+temporarily (or otherwise) render it as empty without a diff while results are
+loading: count such occurrences in a scripted run and check that they drop to
+zero in the tested flows.
+
+## 15. Force push "Recommended" state after history rewriting
+
+**Status:** Open — depends on amend/rebase/squash/reorder support.
+
+The `Available` force-push state is implemented; see `CHANGELOG.md`. GitHub
+Desktop's `Recommended` state after amending, rebasing or squashing a pushed
+commit changes the main command to `Force push <remote>` with a menu containing
+only Fetch. GitSpark does not implement those history-rewriting operations
+yet; wire this recommendation when they land.
