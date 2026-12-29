@@ -80,7 +80,7 @@ pub(super) fn render_create_tag_dialog(
                                 .flex()
                                 .items_center()
                                 .rounded(theme::z(theme::CORNER_RADIUS))
-                                .bg(theme::bg())
+                                .bg(theme::input_bg())
                                 .border_1()
                                 .border_color(theme::accent())
                                 .cursor_text()

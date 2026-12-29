@@ -371,7 +371,9 @@ impl GitSparkApp {
         }
         self.settings.open_repos = open;
         self.settings.active_repo = Some(active);
-        self.persist_settings();
+        // Tab switching calls this on every click; keep the TOML write off the
+        // UI thread. The in-memory settings are already updated for rendering.
+        self.queue_settings_write();
     }
 }
 

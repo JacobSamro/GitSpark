@@ -177,7 +177,7 @@ fn render_publish_input(
                 .flex()
                 .items_center()
                 .rounded(theme::z(theme::CORNER_RADIUS))
-                .bg(theme::bg())
+                .bg(theme::input_bg())
                 .border_1()
                 .border_color(if focused {
                     theme::accent()
@@ -267,7 +267,7 @@ fn render_organization_dropdown() -> impl IntoElement {
                 .items_center()
                 .justify_between()
                 .rounded(theme::z(theme::CORNER_RADIUS))
-                .bg(theme::bg())
+                .bg(theme::input_bg())
                 .border_1()
                 .border_color(theme::border())
                 .child(

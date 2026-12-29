@@ -12,7 +12,9 @@ use crate::models::{AiProvider, RemoteModelOption};
 use crate::ui::app::{GitSparkApp, SettingsAction, ToolbarAction};
 use crate::ui::ids::stable_id_slug;
 use crate::ui::theme;
-use crate::ui::ui_state::{OpenRouterModelsState, SettingsSection};
+use crate::ui::ui_state::{
+    MenuBackdrop, MenuDisplay, OpenRouterModelsState, RepositoryDisplay, SettingsSection,
+};
 
 const SETTINGS_MODAL_MARGIN: f32 = 16.0;
 const SETTINGS_MODAL_MIN_WIDTH: f32 = 720.0;
@@ -878,6 +880,10 @@ fn render_appearance_section(
     cx: &mut Context<GitSparkApp>,
 ) -> impl IntoElement {
     let current = theme::appearance();
+    let current_family = theme::theme_family();
+    let current_repository_display = app.repository_display();
+    let current_menu_display = app.menu_display();
+    let current_menu_backdrop = app.menu_backdrop();
 
     v_flex()
         .w_full()
@@ -885,13 +891,76 @@ fn render_appearance_section(
         .child(render_section_header(
             "Appearance",
             "Theme",
-            "Light and dark are the same tokens resolved differently — see design.md \u{00A7}13.",
+            "A theme family picks the palette; the appearance picks its light or dark arm \u{2014} see design.md \u{00A7}13.",
         ))
         .child(
             v_flex()
                 .w_full()
                 .gap(theme::z(10.0))
-                .child(render_field_label("Theme", None))
+                .child(render_field_label(
+                    "Theme",
+                    Some("GitHub Desktop mirrors its light and dark palettes exactly."),
+                ))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(theme::z(12.0))
+                        .items_start()
+                        .child(render_theme_family_option(
+                            "settings-theme-family-zed",
+                            theme::ThemeFamily::Zed,
+                            current_family == theme::ThemeFamily::Zed,
+                            cx,
+                        ))
+                        .child(render_theme_family_option(
+                            "settings-theme-family-github-desktop",
+                            theme::ThemeFamily::GitHubDesktop,
+                            current_family == theme::ThemeFamily::GitHubDesktop,
+                            cx,
+                        )),
+                ),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap(theme::z(10.0))
+                .child(render_field_label(
+                    "Menu Backdrop",
+                    Some("Dim the content behind an open toolbar menu."),
+                ))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(theme::z(12.0))
+                        .items_start()
+                        .child(render_appearance_choice(
+                            "settings-menu-backdrop-off",
+                            "Off",
+                            "Toolbar menus keep the transparent backdrop.",
+                            current_menu_backdrop == MenuBackdrop::Off,
+                            |app, cx| app.set_menu_backdrop(MenuBackdrop::Off, cx),
+                            cx,
+                        ))
+                        .child(render_appearance_choice(
+                            "settings-menu-backdrop-github-desktop",
+                            "GitHub Desktop",
+                            "Dim the content behind an open toolbar menu: 40% black in light mode, 50% in dark mode.",
+                            current_menu_backdrop == MenuBackdrop::GitHubDesktop,
+                            |app, cx| {
+                                app.set_menu_backdrop(MenuBackdrop::GitHubDesktop, cx)
+                            },
+                            cx,
+                        )),
+                ),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap(theme::z(10.0))
+                .child(render_field_label(
+                    "Appearance",
+                    Some("Light, Dark, or follow the system."),
+                ))
                 .child(
                     h_flex()
                         .w_full()
@@ -922,6 +991,70 @@ fn render_appearance_section(
                     theme::Appearance::System,
                     cx,
                 )),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap(theme::z(10.0))
+                .child(render_field_label(
+                    "Repository Display",
+                    Some("How the Current repository area is presented."),
+                ))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(theme::z(12.0))
+                        .items_start()
+                        .child(render_appearance_choice(
+                            "settings-repository-display-tabs",
+                            "Tabs",
+                            "The GitSpark tab strip is the repository switcher; worktree, branch and network controls stay inside the active repository.",
+                            current_repository_display == RepositoryDisplay::Tabs,
+                            |app, cx| app.set_repository_display(RepositoryDisplay::Tabs, cx),
+                            cx,
+                        ))
+                        .child(render_appearance_choice(
+                            "settings-repository-display-github-desktop",
+                            "GitHub Desktop",
+                            "Show Current repository, Current worktree, Current branch and Fetch origin as toolbar blocks. Current worktree appears only when more than one worktree exists.",
+                            current_repository_display == RepositoryDisplay::GitHubDesktop,
+                            |app, cx| {
+                                app.set_repository_display(RepositoryDisplay::GitHubDesktop, cx)
+                            },
+                            cx,
+                        )),
+                ),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap(theme::z(10.0))
+                .child(render_field_label(
+                    "Dropdown Menus",
+                    Some("How toolbar pickers open."),
+                ))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(theme::z(12.0))
+                        .items_start()
+                        .child(render_appearance_choice(
+                            "settings-menu-display-compact",
+                            "Compact",
+                            "Dropdown panels keep their current capped sizes.",
+                            current_menu_display == MenuDisplay::Compact,
+                            |app, cx| app.set_menu_display(MenuDisplay::Compact, cx),
+                            cx,
+                        ))
+                        .child(render_appearance_choice(
+                            "settings-menu-display-github-desktop",
+                            "GitHub Desktop",
+                            "Current repository, Current worktree and Current branch open down to the status bar. Fetch origin stays content-sized.",
+                            current_menu_display == MenuDisplay::GitHubDesktop,
+                            |app, cx| app.set_menu_display(MenuDisplay::GitHubDesktop, cx),
+                            cx,
+                        )),
+                ),
         )
         .child(
             v_flex()
@@ -1073,6 +1206,112 @@ fn render_picker_option(
         })
 }
 
+fn render_appearance_choice(
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    selected: bool,
+    on_click: fn(&mut GitSparkApp, &mut Context<GitSparkApp>),
+    cx: &mut Context<GitSparkApp>,
+) -> impl IntoElement {
+    let border = if selected {
+        theme::accent()
+    } else {
+        theme::border()
+    };
+    v_flex()
+        .id(id)
+        .flex_1()
+        .max_w(theme::z(274.0))
+        .cursor_pointer()
+        .on_click(cx.listener(move |app, _evt, _win, cx| {
+            on_click(app, cx);
+        }))
+        .gap(theme::z(6.0))
+        .p(theme::z(12.0))
+        .rounded(theme::z(theme::CORNER_RADIUS))
+        .border_1()
+        .border_color(border)
+        .bg(if selected {
+            theme::selected_bg()
+        } else {
+            theme::surface_bg()
+        })
+        .hover(|s| s.bg(theme::list_hover_bg()))
+        .child(
+            h_flex()
+                .gap(theme::z(8.0))
+                .items_center()
+                .child(
+                    div()
+                        .w(theme::z(14.0))
+                        .h(theme::z(14.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if selected {
+                            theme::accent()
+                        } else {
+                            theme::text_muted()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(selected, |el| {
+                            el.child(
+                                div()
+                                    .w(theme::z(7.0))
+                                    .h(theme::z(7.0))
+                                    .rounded_full()
+                                    .bg(theme::accent()),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(theme::z(13.0))
+                        .text_color(theme::text_main())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                ),
+        )
+        .child(
+            div()
+                .text_size(theme::z(theme::FONT_SIZE_SM))
+                .text_color(theme::text_muted())
+                .child(description),
+        )
+}
+
+fn render_theme_family_option(
+    id: &'static str,
+    family: theme::ThemeFamily,
+    selected: bool,
+    cx: &mut Context<GitSparkApp>,
+) -> impl IntoElement {
+    let description = match family {
+        theme::ThemeFamily::Zed => "The app's original One Dark / One Light palette.",
+        theme::ThemeFamily::GitHubDesktop => "GitHub Desktop's own light and dark palettes.",
+    };
+    match family {
+        theme::ThemeFamily::Zed => render_appearance_choice(
+            id,
+            family.label(),
+            description,
+            selected,
+            |app, cx| app.set_theme_family(theme::ThemeFamily::Zed, cx),
+            cx,
+        ),
+        theme::ThemeFamily::GitHubDesktop => render_appearance_choice(
+            id,
+            family.label(),
+            description,
+            selected,
+            |app, cx| app.set_theme_family(theme::ThemeFamily::GitHubDesktop, cx),
+            cx,
+        ),
+    }
+}
+
 fn render_theme_option(
     id: &'static str,
     label: &'static str,
@@ -1087,31 +1326,11 @@ fn render_theme_option(
         theme::border()
     };
     // A preview card depicts ONE arm, and must keep depicting it while the app
-    // is in the other — so it cannot read live tokens. These literals are the
-    // only sanctioned ones outside theme.rs, and they mirror it exactly.
-    // (The System card passes `dark_preview = theme::is_dark()`, so it
-    // correctly previews whatever the OS currently resolves to.)
-    let arm: [Hsla; 7] = if dark_preview {
-        [
-            gpui::rgb(0x1a1d22).into(), // shell
-            gpui::rgb(0x0e1013).into(), // buffer
-            gpui::rgb(0x868d99).into(), // muted
-            gpui::rgb(0x74ade8).into(), // accent
-            gpui::rgb(0xa1c181).into(), // added
-            gpui::rgb(0xd07277).into(), // deleted
-            gpui::rgb(0xd3d7de).into(), // text — the card labels itself
-        ]
-    } else {
-        [
-            gpui::rgb(0xeaeaeb).into(),
-            gpui::rgb(0xffffff).into(),
-            gpui::rgb(0x6b6d76).into(),
-            gpui::rgb(0x4257c9).into(),
-            gpui::rgb(0x3f8a3a).into(),
-            gpui::rgb(0xc0392e).into(),
-            gpui::rgb(0x383a41).into(),
-        ]
-    };
+    // is in the other — so it cannot read live tokens. `theme::preview_swatch`
+    // owns those literals (for both families) so the modal does not duplicate
+    // the palette. (The System card passes `dark_preview = theme::is_dark()`,
+    // so it correctly previews whatever the OS currently resolves to.)
+    let arm: [Hsla; 7] = theme::preview_swatch(dark_preview);
     let [
         shell_bg,
         sidebar_bg,
@@ -2036,7 +2255,7 @@ fn render_text_input(
         .px(theme::z(12.0))
         .py(theme::z(8.0))
         .rounded(theme::z(theme::CORNER_RADIUS))
-        .bg(theme::bg())
+        .bg(theme::input_bg())
         .border_1()
         .border_color(if focused {
             theme::accent()

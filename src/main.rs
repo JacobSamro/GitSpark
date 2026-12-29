@@ -6,6 +6,7 @@ mod assets;
 mod git;
 mod gitoxide;
 mod models;
+mod repo_path;
 mod storage;
 mod ui;
 mod update;
@@ -66,12 +67,18 @@ actions!(
         MenuZoomIn,
         MenuZoomOut,
         MenuZoomReset,
+        MenuUndo,
+        MenuRedo,
+        MenuCut,
+        MenuCopy,
+        MenuPaste,
+        MenuSelectAll,
         MenuDisabled,
         MenuQuit
     ]
 );
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct MenuAvailability {
     pub has_repository: bool,
     pub fetch: bool,
@@ -105,7 +112,10 @@ fn platform_titlebar_options() -> TitlebarOptions {
     {
         TitlebarOptions {
             title: Some("GitSpark".into()),
-            appears_transparent: false,
+            // Windows gets our own GitHub Desktop-style menu strip and window
+            // controls; Linux keeps its window manager's frame for now and only
+            // draws the menu row inside the client area.
+            appears_transparent: cfg!(target_os = "windows"),
             traffic_light_position: None,
         }
     }
@@ -116,7 +126,13 @@ fn configure_native_menus(cx: &mut App, view: Entity<GitSparkApp>) {
     {
         let view = view.clone();
         cx.on_action(move |_: &MenuOpenRepository, cx| {
-            let _ = view.update(cx, |app, cx| app.menu_open_repository(cx));
+            let Some(window) = cx.active_window() else {
+                return;
+            };
+            let view = view.clone();
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = view.update(cx, |app, cx| app.menu_open_repository(Some(window), cx));
+            });
         });
     }
     {
@@ -359,53 +375,72 @@ fn configure_native_menus(cx: &mut App, view: Entity<GitSparkApp>) {
     cx.on_action(move |_: &MenuZoomReset, cx| {
         let _ = view.update(cx, |app, cx| app.menu_zoom_reset(cx));
     });
+
+    // The in-window Edit menu on Windows/Linux dispatches the same keystroke
+    // the focused field already handles. macOS keeps its native OS actions.
+    cx.on_action(|_: &MenuUndo, cx| dispatch_edit_keystroke("ctrl-z", cx));
+    cx.on_action(|_: &MenuRedo, cx| dispatch_edit_keystroke("ctrl-y", cx));
+    cx.on_action(|_: &MenuCut, cx| dispatch_edit_keystroke("ctrl-x", cx));
+    cx.on_action(|_: &MenuCopy, cx| dispatch_edit_keystroke("ctrl-c", cx));
+    cx.on_action(|_: &MenuPaste, cx| dispatch_edit_keystroke("ctrl-v", cx));
+    cx.on_action(|_: &MenuSelectAll, cx| dispatch_edit_keystroke("ctrl-a", cx));
+
+    // GitHub Desktop's Windows/Linux shortcuts use Ctrl; `cmd-` in GPUI maps
+    // to Super (Win) there, which would show as Win+N in the in-window menu and
+    // not match the rest of the platform. Build the platform-primary bindings
+    // explicitly and keep the genuinely cross-platform Ctrl chords as written.
+    let primary = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    macro_rules! primary_binding {
+        ($key:literal, $action:expr) => {
+            KeyBinding::new(&format!("{primary}-{}", $key), $action, None)
+        };
+    }
     cx.bind_keys([
-        KeyBinding::new("cmd-o", MenuOpenRepository, None),
-        KeyBinding::new("cmd-,", MenuShowSettings, None),
-        KeyBinding::new("cmd-1", MenuShowChanges, None),
-        KeyBinding::new("cmd-2", MenuShowHistory, None),
-        KeyBinding::new("cmd-t", MenuNewRepositoryTab, None),
-        KeyBinding::new("cmd-b", MenuShowBranchesList, None),
-        KeyBinding::new("cmd-g", MenuGoToSummary, None),
+        primary_binding!("o", MenuOpenRepository),
+        primary_binding!(",", MenuShowSettings),
+        primary_binding!("1", MenuShowChanges),
+        primary_binding!("2", MenuShowHistory),
+        primary_binding!("t", MenuNewRepositoryTab),
+        primary_binding!("b", MenuShowBranchesList),
+        primary_binding!("g", MenuGoToSummary),
         KeyBinding::new("ctrl-h", MenuShowStashedChanges, None),
-        // "cmd-" resolves to the platform key (Cmd on macOS, Super/Win
-        // elsewhere) not Ctrl, so both are bound explicitly rather than
-        // assuming one covers the other.
-        KeyBinding::new("cmd-r", MenuReload, None),
-        KeyBinding::new("ctrl-r", MenuReload, None),
-        KeyBinding::new("cmd-p", MenuPush, None),
-        KeyBinding::new("cmd-n", MenuNewRepository, None),
-        KeyBinding::new("cmd-o", MenuOpenRepository, None),
-        KeyBinding::new("cmd-shift-o", MenuCloneRepository, None),
-        KeyBinding::new("cmd-shift-p", MenuPull, None),
-        KeyBinding::new("cmd-shift-t", MenuFetch, None),
-        KeyBinding::new("cmd-shift-a", MenuOpenExternalEditor, None),
+        primary_binding!("r", MenuReload),
+        primary_binding!("p", MenuPush),
+        primary_binding!("n", MenuNewRepository),
+        primary_binding!("shift-o", MenuCloneRepository),
+        primary_binding!("shift-p", MenuPull),
+        primary_binding!("shift-t", MenuFetch),
+        primary_binding!("shift-a", MenuOpenExternalEditor),
         KeyBinding::new("ctrl-`", MenuOpenInTerminal, None),
-        KeyBinding::new("cmd-shift-f", MenuShowInFinder, None),
-        KeyBinding::new("cmd-shift-g", MenuViewOnGitHub, None),
-        KeyBinding::new("cmd-shift-n", MenuNewBranch, None),
-        KeyBinding::new("cmd-shift-r", MenuRenameBranch, None),
-        KeyBinding::new("cmd-shift-d", MenuDeleteBranch, None),
-        KeyBinding::new("cmd-shift-u", MenuUpdateFromDefaultBranch, None),
-        KeyBinding::new("cmd-shift-b", MenuCompareBranch, None),
-        KeyBinding::new("cmd-shift-m", MenuMergeBranch, None),
-        KeyBinding::new("cmd-shift-e", MenuRebaseBranch, None),
-        KeyBinding::new("cmd-shift-c", MenuCompareOnGitHub, None),
-        KeyBinding::new("cmd-alt-b", MenuViewBranchOnGitHub, None),
-        KeyBinding::new("cmd-shift-backspace", MenuDiscardAllChanges, None),
-        KeyBinding::new("cmd-shift-s", MenuStashChanges, None),
-        KeyBinding::new("cmd-=", MenuZoomIn, None),
-        KeyBinding::new("cmd-+", MenuZoomIn, None),
-        KeyBinding::new("cmd--", MenuZoomOut, None),
-        KeyBinding::new("cmd-0", MenuZoomReset, None),
-        KeyBinding::new("cmd-w", MenuCloseRepositoryTab, None),
-        // NOT cmd-1..9: those already move between Changes and History, and
-        // a sidebar tab is switched far more often than a repository.
+        primary_binding!("shift-f", MenuShowInFinder),
+        primary_binding!("shift-g", MenuViewOnGitHub),
+        primary_binding!("shift-n", MenuNewBranch),
+        primary_binding!("shift-r", MenuRenameBranch),
+        primary_binding!("shift-d", MenuDeleteBranch),
+        primary_binding!("shift-u", MenuUpdateFromDefaultBranch),
+        primary_binding!("shift-b", MenuCompareBranch),
+        primary_binding!("shift-m", MenuMergeBranch),
+        primary_binding!("shift-e", MenuRebaseBranch),
+        primary_binding!("shift-c", MenuCompareOnGitHub),
+        primary_binding!("alt-b", MenuViewBranchOnGitHub),
+        primary_binding!("shift-backspace", MenuDiscardAllChanges),
+        primary_binding!("shift-s", MenuStashChanges),
+        primary_binding!("=", MenuZoomIn),
+        primary_binding!("+", MenuZoomIn),
+        primary_binding!("-", MenuZoomOut),
+        primary_binding!("0", MenuZoomReset),
+        primary_binding!("w", MenuCloseRepositoryTab),
+        // NOT primary-1..9: those already move between Changes and History,
+        // and a sidebar tab is switched far more often than a repository.
         KeyBinding::new("ctrl-tab", MenuNextRepositoryTab, None),
-        KeyBinding::new("cmd-shift-]", MenuNextRepositoryTab, None),
+        primary_binding!("shift-]", MenuNextRepositoryTab),
         KeyBinding::new("ctrl-shift-tab", MenuPreviousRepositoryTab, None),
-        KeyBinding::new("cmd-shift-[", MenuPreviousRepositoryTab, None),
-        KeyBinding::new("cmd-q", MenuQuit, None),
+        primary_binding!("shift-[", MenuPreviousRepositoryTab),
+        primary_binding!("q", MenuQuit),
     ]);
 
     install_native_menus(cx, MenuAvailability::default());
@@ -419,169 +454,230 @@ fn menu_action(name: &'static str, enabled: bool, action: impl Action) -> MenuIt
     }
 }
 
+/// Replay an Edit-menu choice as the keystroke our custom text fields already
+/// handle, targeting whichever window currently has focus.
+fn dispatch_edit_keystroke(keystroke: &'static str, cx: &mut App) {
+    let Some(window) = cx.active_window() else {
+        return;
+    };
+    let Ok(keystroke) = Keystroke::parse(keystroke) else {
+        return;
+    };
+    let _ = window.update(cx, |_, window, cx| {
+        window.dispatch_keystroke(keystroke, cx);
+    });
+}
+
 pub(crate) fn install_native_menus(cx: &mut App, availability: MenuAvailability) {
-    cx.set_menus(vec![
-        Menu {
-            name: "GitSpark".into(),
-            items: vec![
-                MenuItem::action("About GitSpark", MenuAbout),
-                MenuItem::separator(),
-                MenuItem::action("Check for Updates…", MenuCheckForUpdates),
-                MenuItem::separator(),
-                MenuItem::action("Settings…", MenuShowSettings),
-                MenuItem::separator(),
-                MenuItem::os_submenu("Services", SystemMenuType::Services),
-                MenuItem::separator(),
-                MenuItem::action("Quit GitSpark", MenuQuit),
-            ],
-        },
-        Menu {
-            name: "File".into(),
-            items: vec![
-                MenuItem::action("New Repository…", MenuNewRepository),
-                MenuItem::separator(),
-                MenuItem::action("Add Local Repository…", MenuOpenRepository),
-                MenuItem::action("Clone Repository…", MenuCloneRepository),
-            ],
-        },
-        Menu {
-            name: "Edit".into(),
-            items: vec![
-                MenuItem::os_action("Undo", NoAction {}, OsAction::Undo),
-                MenuItem::os_action("Redo", NoAction {}, OsAction::Redo),
-                MenuItem::separator(),
-                MenuItem::os_action("Cut", NoAction {}, OsAction::Cut),
-                MenuItem::os_action("Copy", NoAction {}, OsAction::Copy),
-                MenuItem::os_action("Paste", NoAction {}, OsAction::Paste),
-                MenuItem::os_action("Select All", NoAction {}, OsAction::SelectAll),
-            ],
-        },
-        Menu {
-            name: "View".into(),
-            items: vec![
-                MenuItem::action("Show Changes", MenuShowChanges),
-                MenuItem::action("Show History", MenuShowHistory),
-                MenuItem::action("Show Repository List", MenuShowRepositoryList),
-                menu_action(
-                    "Show Branches List",
-                    availability.has_repository,
-                    MenuShowBranchesList,
-                ),
-                MenuItem::separator(),
-                MenuItem::action("Go to Summary", MenuGoToSummary),
-                menu_action(
-                    "Show Stashed Changes",
-                    availability.has_repository,
-                    MenuShowStashedChanges,
-                ),
-                MenuItem::separator(),
-                MenuItem::action("Reset Zoom", MenuZoomReset),
-                MenuItem::action("Zoom In", MenuZoomIn),
-                MenuItem::action("Zoom Out", MenuZoomOut),
-            ],
-        },
-        Menu {
-            name: "Repository".into(),
-            items: vec![
-                menu_action("Reload", availability.has_repository, MenuReload),
-                MenuItem::separator(),
-                menu_action("Push", availability.push, MenuPush),
-                menu_action("Pull", availability.pull, MenuPull),
-                menu_action("Fetch", availability.fetch, MenuFetch),
-                menu_action(
-                    "Publish Repository",
-                    availability.publish_repository,
-                    MenuPublishRepository,
-                ),
-                MenuItem::separator(),
-                menu_action(
-                    "View on GitHub",
-                    availability.view_repository_on_github,
-                    MenuViewOnGitHub,
-                ),
-                menu_action(
-                    "Open in Terminal",
-                    availability.has_repository,
-                    MenuOpenInTerminal,
-                ),
-                menu_action(
-                    "Show in Finder",
-                    availability.has_repository,
-                    MenuShowInFinder,
-                ),
-                menu_action(
-                    "Open in External Editor",
-                    availability.has_repository,
-                    MenuOpenExternalEditor,
-                ),
-                MenuItem::separator(),
-                menu_action(
-                    "Repository Settings…",
-                    availability.has_repository,
-                    MenuRepositorySettings,
-                ),
-            ],
-        },
-        Menu {
-            name: "Branch".into(),
-            items: vec![
-                menu_action("New Branch…", availability.create_branch, MenuNewBranch),
-                menu_action(
-                    "Rename…",
-                    availability.modify_current_branch,
-                    MenuRenameBranch,
-                ),
-                menu_action(
-                    "Delete…",
-                    availability.modify_current_branch,
-                    MenuDeleteBranch,
-                ),
-                MenuItem::separator(),
-                menu_action(
-                    "Update from Default Branch",
-                    availability.modify_current_branch,
-                    MenuUpdateFromDefaultBranch,
-                ),
-                menu_action(
-                    "Compare to Branch",
-                    availability.modify_current_branch,
-                    MenuCompareBranch,
-                ),
-                menu_action(
-                    "Merge into Current Branch…",
-                    availability.modify_current_branch,
-                    MenuMergeBranch,
-                ),
-                menu_action(
-                    "Rebase Current Branch…",
-                    availability.modify_current_branch,
-                    MenuRebaseBranch,
-                ),
-                MenuItem::separator(),
-                menu_action(
-                    "Compare on GitHub",
-                    availability.compare_on_github,
-                    MenuCompareOnGitHub,
-                ),
-                menu_action(
-                    "View Branch on GitHub",
-                    availability.modify_current_branch && availability.view_repository_on_github,
-                    MenuViewBranchOnGitHub,
-                ),
-                MenuItem::separator(),
-                menu_action(
-                    "Discard All Changes…",
-                    availability.change_worktree,
-                    MenuDiscardAllChanges,
-                ),
-                menu_action(
-                    "Stash All Changes…",
-                    availability.change_worktree,
-                    MenuStashChanges,
-                ),
-            ],
-        },
-    ]);
+    let mut menus = Vec::new();
+
+    // macOS keeps its system menu bar, so the app menu is a real top-level
+    // menu there. Windows and Linux get the GitHub Desktop-style in-window
+    // menu bar instead, whose top level starts at File and ends at Help.
+    #[cfg(target_os = "macos")]
+    menus.push(Menu {
+        name: "GitSpark".into(),
+        items: vec![
+            MenuItem::action("About GitSpark", MenuAbout),
+            MenuItem::separator(),
+            MenuItem::action("Check for Updates…", MenuCheckForUpdates),
+            MenuItem::separator(),
+            MenuItem::action("Settings…", MenuShowSettings),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Quit GitSpark", MenuQuit),
+        ],
+    });
+
+    let mut file_items = vec![
+        MenuItem::action("New Repository…", MenuNewRepository),
+        MenuItem::separator(),
+        MenuItem::action("Add Local Repository…", MenuOpenRepository),
+        MenuItem::action("Clone Repository…", MenuCloneRepository),
+    ];
+    #[cfg(not(target_os = "macos"))]
+    {
+        // GitHub Desktop puts settings and exit in File on Windows/Linux.
+        file_items.push(MenuItem::separator());
+        file_items.push(MenuItem::action("Options…", MenuShowSettings));
+        file_items.push(MenuItem::separator());
+        file_items.push(MenuItem::action("Exit", MenuQuit));
+    }
+    menus.push(Menu {
+        name: "File".into(),
+        items: file_items,
+    });
+
+    let mut edit_items = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        edit_items.extend([
+            MenuItem::os_action("Undo", NoAction {}, OsAction::Undo),
+            MenuItem::os_action("Redo", NoAction {}, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", NoAction {}, OsAction::Cut),
+            MenuItem::os_action("Copy", NoAction {}, OsAction::Copy),
+            MenuItem::os_action("Paste", NoAction {}, OsAction::Paste),
+            MenuItem::os_action("Select All", NoAction {}, OsAction::SelectAll),
+        ]);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        edit_items.extend([
+            MenuItem::action("Undo", MenuUndo),
+            MenuItem::action("Redo", MenuRedo),
+            MenuItem::separator(),
+            MenuItem::action("Cut", MenuCut),
+            MenuItem::action("Copy", MenuCopy),
+            MenuItem::action("Paste", MenuPaste),
+            MenuItem::action("Select All", MenuSelectAll),
+        ]);
+    }
+    menus.push(Menu {
+        name: "Edit".into(),
+        items: edit_items,
+    });
+
+    menus.push(Menu {
+        name: "View".into(),
+        items: vec![
+            MenuItem::action("Show Changes", MenuShowChanges),
+            MenuItem::action("Show History", MenuShowHistory),
+            MenuItem::action("Show Repository List", MenuShowRepositoryList),
+            menu_action(
+                "Show Branches List",
+                availability.has_repository,
+                MenuShowBranchesList,
+            ),
+            MenuItem::separator(),
+            MenuItem::action("Go to Summary", MenuGoToSummary),
+            menu_action(
+                "Show Stashed Changes",
+                availability.has_repository,
+                MenuShowStashedChanges,
+            ),
+            MenuItem::separator(),
+            MenuItem::action("Reset Zoom", MenuZoomReset),
+            MenuItem::action("Zoom In", MenuZoomIn),
+            MenuItem::action("Zoom Out", MenuZoomOut),
+        ],
+    });
+
+    menus.push(Menu {
+        name: "Repository".into(),
+        items: vec![
+            menu_action("Reload", availability.has_repository, MenuReload),
+            MenuItem::separator(),
+            menu_action("Push", availability.push, MenuPush),
+            menu_action("Pull", availability.pull, MenuPull),
+            menu_action("Fetch", availability.fetch, MenuFetch),
+            menu_action(
+                "Publish Repository",
+                availability.publish_repository,
+                MenuPublishRepository,
+            ),
+            MenuItem::separator(),
+            menu_action(
+                "View on GitHub",
+                availability.view_repository_on_github,
+                MenuViewOnGitHub,
+            ),
+            menu_action(
+                "Open in Terminal",
+                availability.has_repository,
+                MenuOpenInTerminal,
+            ),
+            menu_action(
+                "Show in Finder",
+                availability.has_repository,
+                MenuShowInFinder,
+            ),
+            menu_action(
+                "Open in External Editor",
+                availability.has_repository,
+                MenuOpenExternalEditor,
+            ),
+            MenuItem::separator(),
+            menu_action(
+                "Repository Settings…",
+                availability.has_repository,
+                MenuRepositorySettings,
+            ),
+        ],
+    });
+
+    menus.push(Menu {
+        name: "Branch".into(),
+        items: vec![
+            menu_action("New Branch…", availability.create_branch, MenuNewBranch),
+            menu_action(
+                "Rename…",
+                availability.modify_current_branch,
+                MenuRenameBranch,
+            ),
+            menu_action(
+                "Delete…",
+                availability.modify_current_branch,
+                MenuDeleteBranch,
+            ),
+            MenuItem::separator(),
+            menu_action(
+                "Update from Default Branch",
+                availability.modify_current_branch,
+                MenuUpdateFromDefaultBranch,
+            ),
+            menu_action(
+                "Compare to Branch",
+                availability.modify_current_branch,
+                MenuCompareBranch,
+            ),
+            menu_action(
+                "Merge into Current Branch…",
+                availability.modify_current_branch,
+                MenuMergeBranch,
+            ),
+            menu_action(
+                "Rebase Current Branch…",
+                availability.modify_current_branch,
+                MenuRebaseBranch,
+            ),
+            MenuItem::separator(),
+            menu_action(
+                "Compare on GitHub",
+                availability.compare_on_github,
+                MenuCompareOnGitHub,
+            ),
+            menu_action(
+                "View Branch on GitHub",
+                availability.modify_current_branch && availability.view_repository_on_github,
+                MenuViewBranchOnGitHub,
+            ),
+            MenuItem::separator(),
+            menu_action(
+                "Discard All Changes…",
+                availability.change_worktree,
+                MenuDiscardAllChanges,
+            ),
+            menu_action(
+                "Stash All Changes…",
+                availability.change_worktree,
+                MenuStashChanges,
+            ),
+        ],
+    });
+
+    #[cfg(not(target_os = "macos"))]
+    menus.push(Menu {
+        name: "Help".into(),
+        items: vec![
+            MenuItem::action("About GitSpark", MenuAbout),
+            MenuItem::separator(),
+            MenuItem::action("Check for Updates…", MenuCheckForUpdates),
+        ],
+    });
+
+    cx.set_menus(menus);
 }
 
 fn main() {
@@ -598,6 +694,9 @@ fn main() {
     // light Mac. System is one click away in Settings ▸ Appearance.
     ui::theme::set_appearance(ui::theme::Appearance::from_str(
         settings.appearance.as_deref().unwrap_or("dark"),
+    ));
+    ui::theme::set_theme_family(ui::theme::ThemeFamily::from_str(
+        settings.theme_family.as_deref().unwrap_or("zed"),
     ));
 
     let app = Application::new().with_assets(assets::CombinedAssets);
@@ -691,6 +790,7 @@ fn main() {
             None,
             cx,
         );
+        ui::component_theme::sync(cx);
         let app_view = cx.new(|cx| GitSparkApp::new(settings.clone(), cx));
         configure_native_menus(cx, app_view.clone());
 

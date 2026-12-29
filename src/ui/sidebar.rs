@@ -166,7 +166,7 @@ pub fn render_sidebar_interactive(
                             .px(z(10.0))
                             .items_center()
                             .gap(z(5.0))
-                            .bg(theme::surface_bg())
+                            .bg(theme::sidebar_header_bg())
                             .border_b_1()
                             .border_color(theme::border())
                             .flex_shrink_0()
@@ -214,7 +214,7 @@ pub fn render_sidebar_interactive(
                     .px(z(10.0))
                     .items_center()
                     .gap(z(5.0))
-                    .bg(theme::surface_bg())
+                    .bg(theme::sidebar_header_bg())
                     .border_b_1()
                     .border_color(theme::border())
                     .flex_shrink_0()
@@ -351,14 +351,18 @@ pub fn render_sidebar_interactive(
                 let sel = selected_commit.clone();
                 // History during a branch comparison shows the OTHER branch's
                 // commits, not this one's — "ahead of origin" doesn't apply to
-                // them, so the arrow is real-history only. The list is newest
-                // first, same order `ahead` counts from, so the first N rows
-                // are exactly the commits git hasn't pushed yet.
-                let ahead_count = if app.repo.comparison.is_none() {
-                    snapshot.map(|s| s.repo.ahead).unwrap_or(0)
-                } else {
-                    0
-                };
+                // them, so the arrow is real-history only. The snapshot
+                // already knows which commits have not reached a remote; that
+                // also covers a branch with no upstream, where `ahead` is zero
+                // and the first-push commits would otherwise look pushed.
+                let local_commit_oids: std::collections::HashSet<String> =
+                    if app.repo.comparison.is_none() {
+                        snapshot
+                            .map(|s| s.local_commit_oids.iter().cloned().collect())
+                            .unwrap_or_default()
+                    } else {
+                        std::collections::HashSet::new()
+                    };
                 div()
                     .id("history-scroll")
                     .flex_1()
@@ -373,7 +377,7 @@ pub fn render_sidebar_interactive(
                                         let commit = &history_snapshot[ix];
                                         let is_selected =
                                             sel.as_deref() == Some(commit.oid.as_str());
-                                        let is_unpushed = ix < ahead_count;
+                                        let is_unpushed = local_commit_oids.contains(&commit.oid);
                                         let oid = commit.oid.clone();
                                         let click_view = view.clone();
                                         history_context_menu::bind_history_context_click(
@@ -414,7 +418,7 @@ pub fn render_sidebar_interactive(
 
     v_flex()
         .size_full()
-        .bg(theme::panel_bg())
+        .bg(theme::sidebar_bg())
         .border_r_1()
         .border_color(theme::border())
         .child(tab_bar)
@@ -1028,9 +1032,9 @@ pub fn render_no_repository_state(
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child("Add Local Repository…"),
                                             )
-                                            .on_click(move |_evt, _win, cx| {
+                                            .on_click(move |_evt, win, cx| {
                                                 vh_add.update(cx, |app, cx| {
-                                                    app.menu_open_repository(cx);
+                                                    app.menu_open_repository(Some(win), cx);
                                                 });
                                             }),
                                     ),

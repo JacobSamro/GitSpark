@@ -131,7 +131,8 @@ pub fn active_after_close(len_before: usize, active: usize, closed: usize) -> Op
 /// making a second one — two tabs on the same checkout would each hold their
 /// own commit draft for the same working tree.
 pub fn index_of(tabs: &[RepoTab], path: &Path) -> Option<usize> {
-    tabs.iter().position(|tab| tab.path == path)
+    tabs.iter()
+        .position(|tab| crate::repo_path::same_path(&tab.path, path))
 }
 
 /// Whether a finished repository load answers the request still outstanding.
@@ -141,7 +142,7 @@ pub fn index_of(tabs: &[RepoTab], path: &Path) -> Option<usize> {
 /// for a repository the user has already navigated away from, and adopting it
 /// would repoint the active tab at the wrong repository.
 pub fn load_matches_request(pending: &Path, loaded_root: &Path) -> bool {
-    pending == loaded_root || pending.starts_with(loaded_root)
+    crate::repo_path::matches(pending, loaded_root)
 }
 
 #[cfg(test)]

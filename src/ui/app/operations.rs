@@ -1,6 +1,25 @@
 use super::helpers::*;
 use super::*;
 
+/// Open the native folder picker off the UI thread.
+///
+/// The synchronous `rfd` picker spins an OS message loop on the calling
+/// thread. When that is GPUI's UI thread, Windows can dispatch queued GPUI
+/// work (a repository load finishing, the update check timer) back into the
+/// app while the app cell is already borrowed by the click that opened the
+/// dialog, and the re-entrant update panics. `AsyncFileDialog` runs the dialog
+/// on its own thread, so the UI thread stays free to process those tasks.
+fn pick_folder_async(
+    window: Option<&Window>,
+) -> impl std::future::Future<Output = Option<PathBuf>> + 'static {
+    let mut dialog = rfd::AsyncFileDialog::new();
+    if let Some(window) = window {
+        dialog = dialog.set_parent(window);
+    }
+    let pending = dialog.pick_folder();
+    async move { pending.await.map(|folder| folder.path().to_path_buf()) }
+}
+
 impl GitSparkApp {
     pub(crate) fn process_events(&mut self, cx: &mut Context<Self>) {
         self.event_tx.pending.store(false, Ordering::Release);
@@ -8,27 +27,51 @@ impl GitSparkApp {
         while let Ok(event) = self.event_rx.try_recv() {
             had_events = true;
             match event {
-                AppEvent::RepoLoaded(Ok(snapshot)) => {
-                    // Only adopt the load we are still waiting for. Loads run
-                    // on a worker thread, so switching tabs quickly can land
-                    // the previous repository's snapshot here — and adopting
-                    // it would repoint the active tab at the wrong repository.
-                    if !self.load_is_current(&snapshot) {
+                AppEvent::RepoLoaded(requested, result) => {
+                    // Loads run on a worker thread. Switching tabs while one
+                    // is in flight leaves older results in the channel; only
+                    // the result for the request we are still waiting on may
+                    // be adopted. Accepting a stale result would point the
+                    // active tab at the previous repository, and the tab
+                    // de-duplication that follows would then close one of the
+                    // real tabs.
+                    let is_current = self.pending_repo_load.as_ref().is_some_and(|pending| {
+                        crate::repo_path::same_path(pending, &requested)
+                    });
+                    if !is_current {
                         continue;
                     }
                     self.pending_repo_load = None;
-                    self.adopt_snapshot(snapshot);
-                    self.messages.status_message = "Repository loaded.".to_string();
-                    self.messages.error_message.clear();
-                }
-                AppEvent::RepoLoaded(Err(err)) => {
-                    self.messages.error_message = format!("Failed to open repository: {err:#}");
+                    match result {
+                        Ok(snapshot) => {
+                            if !crate::ui::repo_tabs::load_matches_request(
+                                &requested,
+                                &snapshot.repo.path,
+                            ) {
+                                self.messages.status_message =
+                                    "Repository not loaded.".to_string();
+                                self.messages.error_message = format!(
+                                    "Repository load resolved to a different path: {}",
+                                    snapshot.repo.path.display()
+                                );
+                                continue;
+                            }
+                            self.adopt_snapshot(snapshot);
+                            self.messages.status_message = "Repository loaded.".to_string();
+                            self.messages.error_message.clear();
+                        }
+                        Err(err) => {
+                            self.messages.status_message = "Repository not loaded.".to_string();
+                            self.messages.error_message =
+                                format!("Failed to open repository: {err:#}");
+                        }
+                    }
                 }
                 AppEvent::RepoRefreshed(path, Ok(snapshot), reason) => {
                     let should_apply = self
                         .repo_path()
                         .map(PathBuf::from)
-                        .map(|current_path| current_path == path)
+                        .map(|current_path| crate::repo_path::same_path(&current_path, &path))
                         .unwrap_or(false);
                     if !should_apply {
                         continue;
@@ -43,7 +86,7 @@ impl GitSparkApp {
                     let should_apply = self
                         .repo_path()
                         .map(PathBuf::from)
-                        .map(|current_path| current_path == path)
+                        .map(|current_path| crate::repo_path::same_path(&current_path, &path))
                         .unwrap_or(false);
                     if !should_apply {
                         continue;
@@ -60,10 +103,11 @@ impl GitSparkApp {
                     self.messages.error_message.clear();
                 }
                 AppEvent::BranchSwitched(Err(err), branch) => {
-                    if branch_switch_needs_stash(&err) {
+                    if crate::git::branch_switch_needs_stash(&err) {
                         self.repo.switch_branch_bring_changes = false;
                         self.nav.active_dialog = ActiveDialog::StashAndSwitch {
                             target_branch: branch.clone(),
+                            error: None,
                         };
                         self.messages.error_message =
                             "Branch switch needs a clean working tree.".to_string();
@@ -71,6 +115,49 @@ impl GitSparkApp {
                         self.messages.error_message = format!("Branch switch failed: {err:#}");
                     }
                 }
+                AppEvent::BranchSwitchWithChanges {
+                    target_branch,
+                    mode,
+                    outcome,
+                } => match outcome {
+                    BranchSwitchOutcome::Switched { snapshot, warning } => {
+                        if let Some(snapshot) = snapshot {
+                            self.adopt_snapshot(snapshot);
+                        } else {
+                            self.request_repo_refresh(RepoRefreshReason::Watch, cx);
+                        }
+                        self.nav.active_dialog = ActiveDialog::None;
+                        self.repo.switch_branch_bring_changes = false;
+                        self.pending_branch_switch_error_focus = false;
+                        self.messages.status_message =
+                            format!("Switched to branch '{target_branch}'.");
+                        self.messages.error_message = warning.unwrap_or_default();
+                    }
+                    BranchSwitchOutcome::NotSwitched {
+                        error,
+                        changes_stashed,
+                        snapshot,
+                    } => {
+                        if let Some(snapshot) = snapshot {
+                            self.adopt_snapshot(snapshot);
+                        }
+                        self.messages.status_message = "Branch was not switched.".to_string();
+                        self.messages.error_message = format!("Branch switch failed: {error}");
+                        if changes_stashed {
+                            self.nav.active_dialog = ActiveDialog::None;
+                            self.repo.switch_branch_bring_changes = false;
+                            self.pending_branch_switch_error_focus = false;
+                        } else {
+                            self.repo.switch_branch_bring_changes =
+                                mode == BranchSwitchChangesMode::Bring;
+                            self.nav.active_dialog = ActiveDialog::StashAndSwitch {
+                                target_branch,
+                                error: Some(error),
+                            };
+                            self.pending_branch_switch_error_focus = true;
+                        }
+                    }
+                },
                 AppEvent::BranchMerged(Ok(snapshot), branch) => {
                     self.adopt_snapshot(snapshot);
                     self.messages.status_message = format!("Merged '{branch}'.");
@@ -84,7 +171,7 @@ impl GitSparkApp {
                     }
                     self.messages.error_message = format!("Merge failed: {err:#}");
                 }
-                AppEvent::CommitCreated(Ok(snapshot), summary) => {
+                AppEvent::CommitCreated(Ok(snapshot)) => {
                     self.adopt_snapshot(snapshot);
                     self.selection.selected_diff_lines.clear();
                     self.commit.summary.clear();
@@ -94,15 +181,12 @@ impl GitSparkApp {
                     self.commit.ai_preview = None;
                     self.messages.status_message = "Commit created.".to_string();
                     self.messages.error_message.clear();
-                    // Undo commit banner
-                    self.nav.undo_commit = Some((summary, std::time::Instant::now()));
                 }
-                AppEvent::CommitCreated(Err(err), _) => {
+                AppEvent::CommitCreated(Err(err)) => {
                     self.messages.error_message = format!("Commit failed: {err:#}");
                 }
                 AppEvent::CommitUndone(Ok(snapshot)) => {
                     self.adopt_snapshot(snapshot);
-                    self.nav.undo_commit = None;
                     self.messages.status_message = "Undid last commit.".to_string();
                     self.messages.error_message.clear();
                 }
@@ -257,7 +341,7 @@ impl GitSparkApp {
     pub fn handle_sidebar_action(&mut self, action: SidebarAction, cx: &mut Context<Self>) {
         self.close_history_context_menu();
         match action {
-            SidebarAction::OpenRepoDialog => self.open_repo_dialog(cx),
+            SidebarAction::OpenRepoDialog => self.open_repo_dialog(None, cx),
             SidebarAction::OpenRepo(path) => self.open_repo_with_notify(path, cx),
             SidebarAction::HideRepoSelector => self.nav.show_repo_selector = false,
             SidebarAction::SelectChange(path) => {
@@ -392,10 +476,62 @@ impl GitSparkApp {
     // Repository operations
     // ------------------------------------------------------------------
 
-    pub(crate) fn open_repo_dialog(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = FileDialog::new().pick_folder() {
-            self.open_repo_with_notify(path, cx);
-        }
+    pub(crate) fn open_repo_dialog(
+        &mut self,
+        window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let pick = pick_folder_async(window);
+        cx.spawn(async move |this, cx| {
+            let Some(path) = pick.await else {
+                return;
+            };
+            // Adding a repository is a new tab, the same as picking one from
+            // the `+` list. Loading into the active tab would silently replace
+            // whichever repository was already open there.
+            let _ = this.update(cx, |app, cx| app.open_repo_in_tab(path, cx));
+        })
+        .detach();
+    }
+
+    /// Choose the parent folder or destination for the Create / Clone
+    /// repository dialogs.
+    ///
+    /// Dialog in, dialog out: the picker runs off the UI thread and the field
+    /// is only written once the user has actually chosen a folder, so the
+    /// dialog stays usable while a background load finishes.
+    pub(crate) fn pick_repository_folder(
+        &mut self,
+        field: RepositoryField,
+        window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let pick = pick_folder_async(window);
+        cx.spawn(async move |this, cx| {
+            let Some(path) = pick.await else {
+                return;
+            };
+            let path = path.to_string_lossy().to_string();
+            let _ = this.update(cx, |app, cx| {
+                match field {
+                    RepositoryField::CreatePath => {
+                        app.repo.create_repo_path = path;
+                        app.repository_create_path_cursor = app.repo.create_repo_path.len();
+                        app.repository_create_path_selection = None;
+                        app.repository_active_field = Some(RepositoryField::CreatePath);
+                    }
+                    RepositoryField::ClonePath => {
+                        app.repo.clone_repo_path = path;
+                        app.repository_clone_path_cursor = app.repo.clone_repo_path.len();
+                        app.repository_clone_path_selection = None;
+                        app.repository_active_field = Some(RepositoryField::ClonePath);
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Open the Current Worktree picker, loading the list on first open.
@@ -429,10 +565,14 @@ impl GitSparkApp {
 
     /// Add a worktree: pick a folder, let git name the branch after it.
     ///
-    /// Synchronous like the listing — `worktree add` writes a checkout, so it
-    /// is not instant, but the folder picker has already blocked the UI and
-    /// returning to a stale list would be worse than the wait.
-    pub(crate) fn add_worktree_dialog(&mut self, cx: &mut Context<Self>) {
+    /// The picker runs off the UI thread, and `worktree add` (which writes a
+    /// checkout) runs on the background executor so the window stays
+    /// responsive while the new worktree is created.
+    pub(crate) fn add_worktree_dialog(
+        &mut self,
+        window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repo_path) = self
             .repo
             .snapshot
@@ -441,24 +581,35 @@ impl GitSparkApp {
         else {
             return;
         };
-        let Some(path) = FileDialog::new().pick_folder() else {
-            return;
-        };
-        match GitClient::new().add_worktree_at(&repo_path, &path) {
-            Ok(worktrees) => {
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                self.repo.worktrees = worktrees;
-                self.messages.error_message.clear();
-                self.messages.status_message = format!("Added worktree {name}.");
-            }
-            Err(error) => {
-                self.messages.error_message = format!("Failed to add worktree: {error}");
-            }
-        }
-        cx.notify();
+        let pick = pick_folder_async(window);
+        cx.spawn(async move |this, cx| {
+            let Some(path) = pick.await else {
+                return;
+            };
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let work_path = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { GitClient::new().add_worktree_at(&repo_path, &work_path) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match result {
+                    Ok(worktrees) => {
+                        app.repo.worktrees = worktrees;
+                        app.messages.error_message.clear();
+                        app.messages.status_message = format!("Added worktree {name}.");
+                    }
+                    Err(error) => {
+                        app.messages.error_message = format!("Failed to add worktree: {error}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Drop administrative entries for worktrees whose directory is gone.
@@ -501,21 +652,10 @@ impl GitSparkApp {
         cx.notify();
     }
 
-    /// Whether a finished load is the one currently being waited on.
-    ///
-    /// Compared against the requested path rather than the active tab's,
-    /// because a worktree switch deliberately points the current tab at a
-    /// different directory: the tab's path is the OLD one until this lands.
-    fn load_is_current(&self, snapshot: &RepoSnapshot) -> bool {
-        let Some(pending) = self.pending_repo_load.as_ref() else {
-            // Nothing outstanding — a refresh or an operation produced this,
-            // and those carry their own guards.
-            return true;
-        };
-        crate::ui::repo_tabs::load_matches_request(pending, &snapshot.repo.path)
-    }
-
     pub(crate) fn open_repo(&mut self, path: PathBuf) {
+        // Every request is stored in the normal form; git/gix answers in that
+        // form too, so the load result is not discarded as stale.
+        let path = crate::repo_path::simplified(&path);
         self.pending_repo_load = Some(path.clone());
         self.messages.status_message = "Loading repository...".to_string();
         self.messages.error_message.clear();
@@ -524,9 +664,18 @@ impl GitSparkApp {
         self.add_recent_repo(path.clone());
         let tx = self.event_tx.clone();
         let git = GitClient::new();
+        let requested = path.clone();
+        let load_token = self.repo_load_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let load_generation = Arc::clone(&self.repo_load_generation);
         thread::spawn(move || {
+            // Let rapid tab switching settle before starting git. The last
+            // switch invalidates this token, so only that repository loads.
+            thread::sleep(REPO_LOAD_DEBOUNCE);
+            if load_generation.load(Ordering::SeqCst) != load_token {
+                return;
+            }
             let res = git.open_repo(path).map_err(|e| format!("{e:#}"));
-            let _ = tx.send(AppEvent::RepoLoaded(res));
+            let _ = tx.send(AppEvent::RepoLoaded(requested, res));
         });
     }
 
@@ -794,8 +943,49 @@ impl GitSparkApp {
         self.run_network_action(NetworkAction::Push, cx);
     }
 
+    pub(crate) fn force_push_available(&self) -> bool {
+        self.repo.snapshot.as_ref().is_some_and(|snapshot| {
+            crate::ui::domain_state::force_push_branch_state(snapshot)
+                == crate::ui::domain_state::ForcePushBranchState::Available
+        })
+    }
+
+    pub(crate) fn show_force_push_dialog(&mut self, cx: &mut Context<Self>) {
+        self.nav.show_network_dropdown = false;
+        if self.network.active_action.is_some() {
+            return;
+        }
+        if !self.force_push_available() {
+            self.messages.error_message =
+                "Force push is only available for a branch that has diverged from its upstream."
+                    .to_string();
+            cx.notify();
+            return;
+        }
+        self.nav.active_dialog = ActiveDialog::ForcePush;
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_force_push(&mut self, cx: &mut Context<Self>) {
+        if self.network.active_action.is_some()
+            || !matches!(self.nav.active_dialog, ActiveDialog::ForcePush)
+        {
+            return;
+        }
+        self.nav.active_dialog = ActiveDialog::None;
+        self.run_network_action(NetworkAction::ForcePush, cx);
+    }
+
     pub(crate) fn run_network_action(&mut self, action: NetworkAction, cx: &mut Context<Self>) {
         if self.network.active_action.is_some() {
+            return;
+        }
+
+        if action == NetworkAction::ForcePush && !self.force_push_available() {
+            self.messages.error_message =
+                "Force push is only available for a branch that has diverged from its upstream."
+                    .to_string();
+            cx.notify();
             return;
         }
 
@@ -832,6 +1022,7 @@ impl GitSparkApp {
                 NetworkAction::Fetch => git.fetch_origin(&path),
                 NetworkAction::Pull => git.pull_origin(&path),
                 NetworkAction::Push | NetworkAction::PublishBranch => git.push_origin(&path),
+                NetworkAction::ForcePush => git.force_push_origin(&path),
                 NetworkAction::PublishRepository => unreachable!("handled before background run"),
             }
             .map_err(|e| format!("{e:#}"));
@@ -929,6 +1120,7 @@ impl GitSparkApp {
             self.repo.switch_branch_bring_changes = false;
             self.nav.active_dialog = ActiveDialog::StashAndSwitch {
                 target_branch: target,
+                error: None,
             };
             self.messages.error_message = "Branch switch needs a clean working tree.".to_string();
             cx.notify();
@@ -949,39 +1141,22 @@ impl GitSparkApp {
     }
 
     pub(crate) fn stash_and_switch_branch(&mut self, target: String, cx: &mut Context<Self>) {
-        self.nav.active_dialog = ActiveDialog::None;
-        self.repo.switch_branch_bring_changes = false;
-
-        let Some(path) = self.repo_path().map(PathBuf::from) else {
-            self.messages.error_message = "No repository selected.".to_string();
-            cx.notify();
-            return;
-        };
-
-        let target = target.trim().to_string();
-        if target.is_empty() {
-            self.messages.error_message = "Choose a branch first.".to_string();
-            cx.notify();
-            return;
-        }
-
-        self.messages.status_message = format!("Stashing changes and switching to '{target}'...");
-        self.messages.error_message.clear();
-        let tx = self.event_tx.clone();
-        let git = GitClient::new();
-        thread::spawn(move || {
-            let res = git
-                .stash_all(&path)
-                .and_then(|_| git.switch_branch(&path, &target))
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(AppEvent::BranchSwitched(res, target));
-        });
-        cx.notify();
+        self.run_branch_switch_with_changes(target, BranchSwitchChangesMode::Leave, cx);
     }
 
     pub(crate) fn switch_branch_with_changes(&mut self, target: String, cx: &mut Context<Self>) {
+        self.run_branch_switch_with_changes(target, BranchSwitchChangesMode::Bring, cx);
+    }
+
+    fn run_branch_switch_with_changes(
+        &mut self,
+        target: String,
+        mode: BranchSwitchChangesMode,
+        cx: &mut Context<Self>,
+    ) {
         self.nav.active_dialog = ActiveDialog::None;
         self.repo.switch_branch_bring_changes = false;
+        self.pending_branch_switch_error_focus = false;
 
         let Some(path) = self.repo_path().map(PathBuf::from) else {
             self.messages.error_message = "No repository selected.".to_string();
@@ -996,15 +1171,24 @@ impl GitSparkApp {
             return;
         }
 
-        self.messages.status_message = format!("Switching to '{target}' with changes...");
+        self.messages.status_message = match mode {
+            BranchSwitchChangesMode::Leave => {
+                format!("Stashing changes and switching to '{target}'...")
+            }
+            BranchSwitchChangesMode::Bring => {
+                format!("Switching to '{target}' with changes...")
+            }
+        };
         self.messages.error_message.clear();
         let tx = self.event_tx.clone();
         let git = GitClient::new();
         thread::spawn(move || {
-            let res = git
-                .switch_branch(&path, &target)
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(AppEvent::BranchSwitched(res, target));
+            let outcome = git.switch_branch_with_changes(&path, &target, mode);
+            let _ = tx.send(AppEvent::BranchSwitchWithChanges {
+                target_branch: target,
+                mode,
+                outcome,
+            });
         });
         cx.notify();
     }
@@ -1606,7 +1790,6 @@ impl GitSparkApp {
         } else {
             format!("{}\n\n{}", summary, self.commit.body.trim())
         };
-        let summary_for_event = summary;
         let included_paths = self.included_commit_paths();
         let excluded_lines = self.selection.selected_diff_lines.clone();
         let partial_line_diff = if excluded_lines.is_empty() {
@@ -1666,7 +1849,7 @@ impl GitSparkApp {
                 git.commit_all(&path, &message)
                     .map_err(|e| format!("{e:#}"))
             };
-            let _ = tx.send(AppEvent::CommitCreated(res, summary_for_event));
+            let _ = tx.send(AppEvent::CommitCreated(res));
         });
         cx.notify();
     }
@@ -1676,12 +1859,17 @@ impl GitSparkApp {
             return;
         };
         if !self.can_undo_last_commit() {
-            self.messages.error_message =
-                "Cannot undo the last commit while it has tags.".to_string();
+            let message = match self.most_recent_local_commit() {
+                None => "Cannot undo a commit that has already been pushed.",
+                Some(commit) if !commit.tags.is_empty() => {
+                    "Cannot undo the last commit while it has tags."
+                }
+                Some(_) => "Cannot undo the initial commit.",
+            };
+            self.messages.error_message = message.to_string();
             cx.notify();
             return;
         }
-        self.nav.undo_commit = None;
         self.messages.status_message = "Undoing last commit...".to_string();
         let tx = self.event_tx.clone();
         let git = GitClient::new();
@@ -2888,16 +3076,19 @@ impl GitSparkApp {
 
     fn add_recent_repo(&mut self, path: PathBuf) {
         push_recent_repo(&mut self.settings, path);
-        self.persist_settings();
+        // This runs on every tab switch; let the debounced writer do the TOML
+        // serialization and path canonicalisation off the UI thread.
+        self.queue_settings_write();
     }
 
     /// Hand the current settings to the background writer.
     ///
-    /// Used by the render path only. Explicit user actions keep calling
-    /// [`Self::persist_settings`], which is synchronous so a failure can be
-    /// reported rather than silently swallowed.
-    pub(crate) fn queue_window_size_write(&self) {
-        if let Some(tx) = self.window_size_tx.as_ref() {
+    /// Used by the render path and by tab switching, where blocking the UI on
+    /// canonicalising paths and writing TOML would make a switch feel sluggish.
+    /// Explicit user actions keep calling [`Self::persist_settings`], which is
+    /// synchronous so a failure can be reported rather than silently swallowed.
+    pub(crate) fn queue_settings_write(&self) {
+        if let Some(tx) = self.settings_tx.as_ref() {
             let _ = tx.send(self.settings.clone());
         }
     }
@@ -2944,7 +3135,184 @@ impl GitSparkApp {
             window,
             cx,
         );
+        crate::ui::component_theme::sync(cx);
         cx.notify();
+    }
+
+    /// Apply a theme family, persist it, and repaint immediately.
+    ///
+    /// The family only selects which palette the existing appearance resolves
+    /// through, so unlike [`Self::set_appearance`] it does not need to tell
+    /// gpui-component about a light/dark change.
+    pub fn set_theme_family(
+        &mut self,
+        family: theme::ThemeFamily,
+        cx: &mut Context<Self>,
+    ) {
+        theme::set_theme_family(family);
+        self.settings.theme_family = Some(family.as_str().to_string());
+        self.persist_settings();
+        crate::ui::component_theme::sync(cx);
+        cx.notify();
+    }
+
+    pub fn repository_display(&self) -> RepositoryDisplay {
+        self.settings
+            .repository_display
+            .as_deref()
+            .map(RepositoryDisplay::from_str)
+            .unwrap_or_default()
+    }
+
+    /// Switch between the repository tab strip and GitHub Desktop's four
+    /// toolbar blocks. Close any open picker so it cannot stay anchored to a
+    /// control that no longer exists.
+    pub fn set_repository_display(&mut self, display: RepositoryDisplay, cx: &mut Context<Self>) {
+        self.settings.repository_display = Some(display.as_str().to_string());
+        self.close_toolbar_overlays();
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub fn menu_display(&self) -> MenuDisplay {
+        self.settings
+            .menu_display
+            .as_deref()
+            .map(MenuDisplay::from_str)
+            .unwrap_or_default()
+    }
+
+    pub fn set_menu_display(&mut self, display: MenuDisplay, cx: &mut Context<Self>) {
+        self.settings.menu_display = Some(display.as_str().to_string());
+        self.close_toolbar_overlays();
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub fn menu_backdrop(&self) -> MenuBackdrop {
+        self.settings
+            .menu_backdrop
+            .as_deref()
+            .map(MenuBackdrop::from_str)
+            .unwrap_or_default()
+    }
+
+    pub fn set_menu_backdrop(&mut self, backdrop: MenuBackdrop, cx: &mut Context<Self>) {
+        self.settings.menu_backdrop = Some(backdrop.as_str().to_string());
+        self.close_toolbar_overlays();
+        self.persist_settings();
+        cx.notify();
+    }
+
+    /// The scrim behind an open toolbar menu. GitHub Desktop uses 40% black
+    /// in its light arm and 50% in its dark arm.
+    pub fn menu_backdrop_color(&self) -> gpui::Hsla {
+        if self.menu_backdrop() == MenuBackdrop::GitHubDesktop {
+            theme::toolbar_overlay_scrim()
+        } else {
+            gpui::transparent_black()
+        }
+    }
+
+    pub(crate) fn gd_toolbar_width_request(
+        &self,
+    ) -> crate::ui::toolbar::GdToolbarWidthRequest {
+        let defaults = crate::ui::toolbar::GdToolbarWidthRequest::default();
+        crate::ui::toolbar::GdToolbarWidthRequest {
+            sidebar: self.settings.sidebar_width.unwrap_or(defaults.sidebar),
+            worktree: self.settings.gd_worktree_width.unwrap_or(defaults.worktree),
+            branch: self.settings.gd_branch_width.unwrap_or(defaults.branch),
+            network: self.settings.gd_network_width.unwrap_or(defaults.network),
+        }
+    }
+
+    pub(crate) fn gd_toolbar_widths(
+        &self,
+        window_width: f32,
+        show_worktree: bool,
+    ) -> crate::ui::toolbar::GdToolbarWidths {
+        // Stored GD widths are CSS-like logical pixels, like GitHub Desktop's.
+        // The app's zoom changes the physical size of those widths, so resolve
+        // the constraints in logical space and scale only when rendering.
+        let logical_window_width = window_width / self.zoom_factor();
+        crate::ui::toolbar::gd_toolbar_widths(
+            logical_window_width,
+            show_worktree,
+            self.gd_toolbar_width_request(),
+        )
+    }
+
+    pub(crate) fn zoom_factor(&self) -> f32 {
+        self.rem_size / super::DEFAULT_REM_SIZE
+    }
+
+    pub(crate) fn tabs_sidebar_width(&self, window_width: f32) -> f32 {
+        crate::ui::toolbar::tabs_sidebar_width(
+            window_width,
+            self.settings
+                .sidebar_width
+                .unwrap_or(crate::ui::toolbar::GD_SIDEBAR_DEFAULT_WIDTH),
+        )
+    }
+
+    fn set_gd_toolbar_width(
+        &mut self,
+        handle: crate::ui::toolbar::GdResizeHandle,
+        width: f32,
+    ) {
+        use crate::ui::toolbar::GdResizeHandle;
+
+        match handle {
+            GdResizeHandle::Sidebar => self.settings.sidebar_width = Some(width),
+            GdResizeHandle::Worktree => self.settings.gd_worktree_width = Some(width),
+            GdResizeHandle::Branch => self.settings.gd_branch_width = Some(width),
+            GdResizeHandle::Network => self.settings.gd_network_width = Some(width),
+        }
+        self.queue_settings_write();
+    }
+
+    /// Store a width after a drag, in its already-constrained form. Returns the
+    /// width actually accepted so the drag can detect an overshoot at a limit.
+    pub(crate) fn commit_gd_toolbar_width(
+        &mut self,
+        handle: crate::ui::toolbar::GdResizeHandle,
+        width: f32,
+        window_width: f32,
+        show_worktree: bool,
+    ) -> f32 {
+        if handle == crate::ui::toolbar::GdResizeHandle::Sidebar
+            && self.repository_display() != RepositoryDisplay::GitHubDesktop
+        {
+            let width = crate::ui::toolbar::tabs_sidebar_width(window_width, width);
+            self.set_gd_toolbar_width(handle, width);
+            return width;
+        }
+
+        let request = self
+            .gd_toolbar_width_request()
+            .with_width(handle, width);
+        let widths = crate::ui::toolbar::gd_toolbar_widths(
+            window_width / self.zoom_factor(),
+            show_worktree,
+            request,
+        );
+        let width = widths.width(handle);
+        self.set_gd_toolbar_width(handle, width);
+        width
+    }
+
+    pub(crate) fn reset_gd_toolbar_width(
+        &mut self,
+        handle: crate::ui::toolbar::GdResizeHandle,
+    ) {
+        self.set_gd_toolbar_width(handle, handle.default_width());
+    }
+
+    fn close_toolbar_overlays(&mut self) {
+        self.nav.show_repo_selector = false;
+        self.nav.show_worktree_selector = false;
+        self.nav.show_branch_selector = false;
+        self.nav.show_network_dropdown = false;
     }
 
     // ------------------------------------------------------------------
@@ -2986,16 +3354,12 @@ impl GitSparkApp {
                     .iter()
                     .any(|branch| branch.name == comparison.target_branch)
         });
-        self.repo.operation = self
-            .git
-            .operation_state(&snapshot.repo.path)
-            .unwrap_or(None)
-            .map(|mut operation| {
-                if operation.target_branch.is_none() {
-                    operation.target_branch = previous_operation_target;
-                }
-                operation
-            });
+        self.repo.operation = snapshot.operation.clone().map(|mut operation| {
+            if operation.target_branch.is_none() {
+                operation.target_branch = previous_operation_target;
+            }
+            operation
+        });
         // Keep the file the user is looking at selected across a refresh
         // that leaves it in the list — jumping to the first change on every
         // watcher tick snapped the diff view back to the top of an unrelated
@@ -3017,16 +3381,47 @@ impl GitSparkApp {
             .find(|branch| !branch.is_current && !branch.is_remote)
             .map(|branch| branch.name.clone())
             .unwrap_or_default();
-        self.load_identity(&snapshot.repo.path);
-        self.load_remote_settings(&snapshot.repo.path);
-        self.load_ignored_files_settings(&snapshot.repo.path);
+        // Identity, remote, .gitignore, operation and stash metadata were all
+        // gathered by the loader thread with the snapshot. Applying them here
+        // is just moving values; no git process runs on the UI thread.
+        let mut identity = snapshot.identity.clone();
+        if identity.default_branch.is_none() {
+            identity.default_branch = self.settings.default_branch.clone();
+        }
+        self.repo.identity = identity;
+        let mut local_identity = snapshot.local_identity.clone();
+        if local_identity.default_branch.is_none() {
+            local_identity.default_branch = self.settings.default_branch.clone();
+        }
+        self.repo.use_local_identity = !local_identity.user_name.trim().is_empty()
+            || !local_identity.user_email.trim().is_empty();
+        self.repo.local_identity = local_identity;
+        let mut global_identity = snapshot.global_identity.clone();
+        if global_identity.default_branch.is_none() {
+            global_identity.default_branch = self.settings.default_branch.clone();
+        }
+        self.repo.global_identity = global_identity;
+        if let Some(name) = snapshot.repo.remote_name.clone() {
+            self.repo.remote_name = Some(name);
+            self.repo.remote_url = snapshot.remote_url.clone();
+            self.settings_modal.remote_url_cursor = self.repo.remote_url.len();
+            self.settings_modal.remote_url_selection = None;
+        } else {
+            self.repo.remote_name = None;
+            self.repo.remote_url.clear();
+            self.settings_modal.remote_url_cursor = 0;
+            self.settings_modal.remote_url_selection = None;
+        }
+        self.repo.ignored_files_text = snapshot.ignored_files_text.clone();
+        self.settings_modal.ignored_files_cursor = self.repo.ignored_files_text.len();
+        self.settings_modal.ignored_files_selection = None;
+        if let Some(error) = snapshot.meta_errors.last() {
+            self.messages.error_message = error.clone();
+        }
         self.ensure_repo_watch(&snapshot.repo.path);
         self.repo.has_stash = has_stash;
         if has_stash {
-            self.repo.stash_files = self
-                .git
-                .latest_stash_files(&snapshot.repo.path)
-                .unwrap_or_default();
+            self.repo.stash_files = snapshot.stash_files.clone();
         } else {
             self.repo.stash_files.clear();
             // The stash the user was looking at is gone — restored or
@@ -3254,27 +3649,33 @@ impl GitSparkApp {
         None
     }
 
+    /// The newest commit on the current branch that has not reached a remote.
+    ///
+    /// GitHub Desktop's Changes tab offers Undo for exactly this commit, not
+    /// only for a commit made in the current session: after reopening the app,
+    /// a still-unpushed HEAD is just as undoable.
+    pub(crate) fn most_recent_local_commit(&self) -> Option<&CommitInfo> {
+        let snapshot = self.repo.snapshot.as_ref()?;
+        let head_oid = snapshot.repo.head_oid.as_ref()?;
+        if !snapshot.local_commit_oids.iter().any(|oid| oid == head_oid) {
+            return None;
+        }
+        snapshot
+            .history
+            .iter()
+            .find(|commit| &commit.oid == head_oid)
+    }
+
     pub(crate) fn can_undo_last_commit(&self) -> bool {
-        self.nav.undo_commit.is_some()
+        let Some(snapshot) = self.repo.snapshot.as_ref() else {
+            return false;
+        };
+        // `git reset --soft HEAD~1` needs a parent commit; do not offer Undo
+        // for the root commit (it would fail with "unknown revision HEAD~1").
+        snapshot.history.len() > 1
             && self
-                .repo
-                .snapshot
-                .as_ref()
-                .and_then(|snapshot| {
-                    snapshot
-                        .repo
-                        .head_oid
-                        .as_ref()
-                        .and_then(|head_oid| {
-                            snapshot
-                                .history
-                                .iter()
-                                .find(|commit| &commit.oid == head_oid)
-                        })
-                        .or_else(|| snapshot.history.first())
-                })
-                .map(|commit| commit.tags.is_empty())
-                .unwrap_or(false)
+                .most_recent_local_commit()
+                .is_some_and(|commit| commit.tags.is_empty())
     }
 
     pub(crate) fn can_reset_to_commit(&self, oid: &str) -> bool {

@@ -2,6 +2,140 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Force push from the command-block menu.** A tracked branch that has
+  diverged from its upstream (`behind > 0` and `ahead > 0`) now offers Force
+  push in the Push/Pull/Fetch menu, with a destructive confirmation dialog and
+  `--force-with-lease` protection. Ahead-only and behind-only branches do not
+  offer it, matching GitHub Desktop.
+- **Choose how Current repository is presented.** Settings ▸ Appearance now
+  offers Tabs (the existing GitSpark tab strip, the default) or GitHub Desktop,
+  which replaces the tabs with Current repository, Current worktree, Current
+  branch and Fetch origin toolbar blocks. Current worktree appears only when
+  the repository has more than one worktree. Current repository matches the
+  Changes/History sidebar width; the other blocks use GitHub Desktop's
+  resizable widths described below instead of stretching across the row.
+- **GitHub Desktop width behavior for the sidebar and toolbar.** Tabs and
+  GitHub Desktop now share one resizable sidebar model: 250px by default,
+  220px minimum, and a window-derived maximum instead of a fixed 400px cap.
+  Tabs reserves its existing right toolbar width; GitHub Desktop reserves the
+  effective widths of Current worktree, Current branch and Fetch origin. Those
+  blocks default to 230px each and can be resized from their right edge,
+  without being squeezed, clipped, or shifting boundaries when the sidebar
+  reaches its limit. GD widths scale with app zoom. Double-click an edge to
+  reset it; widths persist and are re-constrained as the window is resized.
+- **Choose how toolbar dropdowns open.** Settings ▸ Appearance has a Dropdown
+  Menus preference: Compact keeps the current capped picker sizes, while
+  GitHub Desktop extends Current repository, Current worktree and Current
+  branch down to the status bar (which stays visible) and leaves the Fetch
+  origin menu content-sized, matching GitHub Desktop. When Repository Display
+  is also GitHub Desktop, the Current repository dropdown matches the
+  Changes/History sidebar width; in the Tabs layout, or in Compact mode, its
+  width stays fixed. The Fetch origin dropdown is left-aligned with the start
+  of the network toolbar block in both menu modes, not with the caret.
+- **Optional menu backdrop dimming.** Settings ▸ Appearance adds a Menu
+  Backdrop preference. Off keeps the transparent backdrop; GitHub Desktop dims
+  the content behind any open toolbar menu with the same 40% black (light) and
+  50% black (dark) scrim used by GitHub Desktop foldouts.
+- **GitHub Desktop as a second theme family.** Settings ▸ Appearance now picks
+  a theme family (Zed One or GitHub Desktop) independently of the
+  Light / Dark / System appearance. The GitHub Desktop family uses that app's
+  own palettes — `$gray-900` surfaces, the dark toolbar in light mode, its
+  syntax colors, and the exact diff/list variables. The default stays the
+  existing Zed One family, so current users see no change until they switch.
+- **An in-window GitHub Desktop-style menu bar on Windows and Linux.** The
+  title strip now holds `File`, `Edit`, `View`, `Repository`, `Branch` and
+  `Help`; on Windows it replaces the native window title bar and adds custom
+  minimize / maximize-restore / close buttons. Repository tabs moved to their
+  own row directly beneath it. `Settings` is now `File ▸ Options` on those
+  platforms (macOS keeps its app menu), the Edit items replay the platform
+  edit shortcut, and the commit-form gear no longer opens global settings —
+  it is reserved for GitHub Desktop's "Configure commit options" button.
+  Windows/Linux primary shortcuts now use `Ctrl` rather than `Win`.
+- **First-push state now matches GitHub Desktop.** A local branch without an
+  upstream shows `Publish branch` (with the `Fetch origin` item in its
+  dropdown) instead of `Fetch origin`; History marks the commits that are not
+  on any remote, including the first commit of a never-published branch; and
+  Changes keeps the newest local commit below the form with an `Undo` button.
+  The Undo block now survives reopening the app, while a commit that has been
+  pushed no longer offers it.
+
+### Fixed
+
+- **The Tabs command-block menu now aligns with the command block's left edge.**
+  The Current Branch toolbar section's 300px width was applied to an element
+  that already owned `flex_1`, so it collapsed to its content width and moved
+  the command block left of the dropdown anchor. The fixed width now lives on
+  a plain wrapper.
+- **The Changes/History/Stash workspace no longer collapses to a narrow diff
+  pane when the right column is wide.** The single-pane workspace branches no
+  longer route through the two-pane workspace splitter, and the diff workspace
+  relies on flex stretch instead of a percentage width that could resolve to
+  content width. The diff header and rows now fill the full right column.
+- **Splitter drags stay stuck at their limit until the pointer comes back.**
+  Dragging a sidebar or toolbar-block edge past its minimum or maximum keeps
+  the drag active and stops moving the boundary. Reverse movement resumes only
+  when the pointer reaches the position where the limit was reached, so the
+  splitter no longer jumps or moves while the pointer is still outside the
+  movable range.
+- **Toolbar picker corners and command-block alignment.** In GitHub Desktop
+  menu mode all toolbar pickers are square; in Compact mode only their bottom
+  corners are rounded. Hover backgrounds are clipped to the panel shape, so
+  no dot appears in a rounded corner. The command-block menu now starts
+  exactly at the block's left boundary in both layouts, including the Tabs
+  divider's 1px layout slot.
+- **The Current Worktree picker no longer paints under the panel splitter.**
+  The dropdown is mounted above the resizable panels, Escape closes it and
+  returns focus to the Current Worktree toolbar control.
+- **"Bring my changes" branch switch now works and reports failures inside the
+  dialog.** Bring first tries a plain checkout; when local changes would be
+  overwritten, GitSpark saves them in a temporary stash, switches and reapplies
+  them. An existing GitSpark stash is not replaced, and the temporary stash is
+  associated with the target branch. If the second checkout fails after that
+  stash was created, it is left in place rather than restored automatically. A
+  conflicting re-apply — for example a modified file that exists only on the
+  source branch — leaves the conflict and the stash visible on the new branch
+  for manual resolution, as in GitHub Desktop; the warning explains what
+  happened. Failures before the branch changes keep the Switch Branch dialog
+  open with the error visible and focused instead of reopening as if the
+  button did nothing; this also covers stash failures in "Leave my changes".
+- **Adding a local repository no longer crashes when a background task
+  finishes.** The native folder picker used to run synchronously on the UI
+  thread. If a repository load or the update check completed while the picker
+  was open, Windows pumped that GPUI work back into the app while it was still
+  borrowed by the click that opened the dialog, and the app aborted. The picker
+  now runs on its own thread (`AsyncFileDialog`) everywhere it is used — add
+  repository, Create/Clone "Choose…", and Add worktree — so the UI thread keeps
+  processing background results while the dialog is open.
+- **Switching tabs while a repository was loading could close another tab.**
+  A load result now carries the path it was requested for; only the result
+  matching the still-pending request is adopted. Previously an older load that
+  arrived after the newest one had finished was accepted, repointed the active
+  tab at the old repository and let the duplicate-tab cleanup remove the real
+  tab.
+- **Tab switching no longer stalls the UI.** Every switch used to canonicalise
+  the recent-repository list and write settings synchronously on the UI thread,
+  then spawn a git process; now persistence is debounced off-thread and a burst
+  of switches coalesces to one load, starting after the switch has rendered.
+  Snapshot adoption also used to read identity (a dozen `git config` processes),
+  the in-progress operation, the stash file list and `.gitignore` on the UI
+  thread every time a load or refresh landed; that metadata is now gathered by
+  the loader thread with the snapshot.
+- **Restored tabs could sit on "Loading repository..." forever.** Windows
+  persisted repository paths in the verbatim `\\?\C:\…` form, while git/gix
+  resolves the same repository as `C:\…`; the finished load was then dropped as
+  stale and the pending flag never cleared. Repository paths are now normalised
+  through one helper before comparison, storage strips the verbatim prefix,
+  failed loads clear the pending state, and `File ▸ Add Local Repository…` adds
+  a tab instead of silently replacing the active one.
+- **GitHub Desktop's surface mapping had the wrong variables.** Its sidebar
+  and dialogs use `--background-color`, while its changes header, commit form
+  and alternate panels use `--box-alt-background-color`; they had been mapped
+  to `--box-background-color` and `--secondary-button-background`, making the
+  light theme's sidebar and commit area the wrong shade and the dark theme's
+  panels one step too light. Text inputs now use GitHub Desktop's
+  `--box-background-color` as well.
 ## [0.9.1] - 2026-08-23
 
 ### Added

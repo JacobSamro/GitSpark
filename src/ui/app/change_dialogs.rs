@@ -135,10 +135,13 @@ pub(super) fn render_discard_changes_dialog(
 pub(super) fn render_stash_and_switch_dialog(
     app: &GitSparkApp,
     target_branch: &str,
+    error: Option<&str>,
+    window: &Window,
     cx: &mut Context<GitSparkApp>,
 ) -> Div {
     let target = target_branch.to_string();
     let bring_changes = app.repo.switch_branch_bring_changes;
+    let error_focused = app.branch_switch_error_focus.is_focused(window);
     let files_to_stash = Arc::new(
         app.repo
             .snapshot
@@ -187,6 +190,29 @@ pub(super) fn render_stash_and_switch_dialog(
                                     .text_color(theme::text_main())
                                     .child("You have changes on this branch. What would you like to do with them?"),
                             )
+                            .when_some(error, |this, error| {
+                                this.child(
+                                    div()
+                                        .id("branch-switch-error")
+                                        .track_focus(&app.branch_switch_error_focus)
+                                        .w_full()
+                                        .p(theme::z(10.0))
+                                        .rounded(theme::z(theme::CORNER_RADIUS))
+                                        .border_1()
+                                        .border_color(if error_focused {
+                                            theme::accent()
+                                        } else {
+                                            theme::danger()
+                                        })
+                                        .bg(theme::surface_bg_muted())
+                                        .child(
+                                            div()
+                                                .text_size(theme::z(12.0))
+                                                .text_color(theme::danger())
+                                                .child(error.to_string()),
+                                        ),
+                                )
+                            })
                             .child(
                                 v_flex()
                                     .w_full()
@@ -264,6 +290,7 @@ pub(super) fn render_stash_and_switch_dialog(
                                     .on_click(cx.listener(|app, _evt, _win, cx| {
                                         app.nav.active_dialog = ActiveDialog::None;
                                         app.repo.switch_branch_bring_changes = false;
+                                        app.pending_branch_switch_error_focus = false;
                                         cx.notify();
                                     })),
                             )

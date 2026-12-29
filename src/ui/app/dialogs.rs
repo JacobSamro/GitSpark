@@ -29,13 +29,16 @@ pub(super) fn render_active_dialog(
         ActiveDialog::CreateRepository => (560.0, 540.0),
         ActiveDialog::CloneRepository => (560.0, 390.0),
         ActiveDialog::DiscardChanges { .. } => (420.0, 230.0),
-        ActiveDialog::StashAndSwitch { .. } => (576.0, 360.0),
+        ActiveDialog::StashAndSwitch { error, .. } => {
+            (576.0, if error.is_some() { 430.0 } else { 360.0 })
+        }
         ActiveDialog::StashChanges => (500.0, 360.0),
         ActiveDialog::DiscardStash => (kit::dialog::DIALOG_WIDTH_WIDE, 400.0),
         ActiveDialog::PublishRepository => (
             crate::ui::publish_dialog::PUBLISH_DIALOG_WIDTH,
             crate::ui::publish_dialog::PUBLISH_DIALOG_HEIGHT,
         ),
+        ActiveDialog::ForcePush => (kit::dialog::DIALOG_WIDTH_WIDE, 270.0),
         ActiveDialog::About => (kit::dialog::DIALOG_WIDTH, 200.0),
         ActiveDialog::None => (0.0, 0.0),
     };
@@ -89,11 +92,21 @@ pub(super) fn render_active_dialog(
         ActiveDialog::DiscardChanges { paths } => {
             change_dialogs::render_discard_changes_dialog(paths, cx)
         }
-        ActiveDialog::StashAndSwitch { target_branch } => {
-            change_dialogs::render_stash_and_switch_dialog(app, target_branch, cx)
-        }
+        ActiveDialog::StashAndSwitch {
+            target_branch,
+            error,
+        } => change_dialogs::render_stash_and_switch_dialog(
+            app,
+            target_branch,
+            error.as_deref(),
+            window,
+            cx,
+        ),
         ActiveDialog::PublishRepository => {
             crate::ui::publish_dialog::render_publish_dialog(app, window, cx)
+        }
+        ActiveDialog::ForcePush => {
+            crate::ui::force_push_dialog::render_force_push_dialog(app, cx)
         }
         ActiveDialog::About => crate::ui::about_dialog::render_about_dialog(cx),
         _ => div(),
@@ -117,49 +130,11 @@ pub(super) fn render_active_dialog(
         )
 }
 
-pub(super) fn render_network_dropdown_overlay(
+pub(super) fn render_network_dropdown_panel(
     app: &GitSparkApp,
+    bottom_rounded: bool,
     cx: &mut Context<GitSparkApp>,
 ) -> Div {
-    let backdrop = div()
-        .id("network-dropdown-backdrop")
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .on_click(cx.listener(|app, _evt, _win, cx| {
-            app.nav.show_network_dropdown = false;
-            cx.stop_propagation();
-            cx.notify();
-        }));
-
-    let panel = render_network_dropdown(app, cx)
-        .id("network-dropdown-panel")
-        .on_click(|_evt, _win, cx| cx.stop_propagation());
-
-    // Position using h_flex: spacer pushes panel to align under the network section
-    let positioned = h_flex()
-        .absolute()
-        .top(theme::z(theme::TOOLBAR_HEIGHT))
-        .left_0()
-        .w_full()
-        .child(
-            div()
-                .flex_none()
-                .w(px(crate::ui::toolbar::network_dropdown_left_offset())),
-        )
-        .child(panel);
-
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .child(backdrop)
-        .child(positioned)
-}
-
-fn render_network_dropdown(app: &GitSparkApp, cx: &mut Context<GitSparkApp>) -> Div {
     let snapshot = app.repo.snapshot.as_ref();
     let remote_name = snapshot
         .and_then(|s| s.repo.remote_name.as_deref())
@@ -167,14 +142,18 @@ fn render_network_dropdown(app: &GitSparkApp, cx: &mut Context<GitSparkApp>) -> 
 
     let fetch_title = format!("Fetch {remote_name}");
     let fetch_desc = format!("Fetch the latest changes from {remote_name}");
+    let force_push_available = app.force_push_available();
 
-    v_flex()
+    let mut panel = v_flex()
         .w(px(crate::ui::toolbar::NETWORK_DROPDOWN_WIDTH))
         .bg(theme::panel_bg())
         .border_1()
         .border_color(theme::toolbar_button_border())
-        .rounded_b(theme::z(theme::CORNER_RADIUS))
+        .when(bottom_rounded, |style| {
+            style.rounded_b(theme::z(theme::CORNER_RADIUS))
+        })
         .shadow_lg()
+        .overflow_hidden()
         .child(
             h_flex()
                 .id("net-fetch")
@@ -217,5 +196,52 @@ fn render_network_dropdown(app: &GitSparkApp, cx: &mut Context<GitSparkApp>) -> 
                         cx,
                     );
                 })),
-        )
+        );
+
+    if force_push_available {
+        let force_title = format!("Force push {remote_name}");
+        let force_desc =
+            format!("Overwrite any changes on {remote_name} with your local changes");
+        panel = panel.child(
+            h_flex()
+                .id("net-force-push")
+                .w_full()
+                .p(px(12.0))
+                .gap(px(10.0))
+                .items_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::hover_bg()))
+                .child(
+                    gpui::svg()
+                        .path("icons/chevrons-up.svg")
+                        .size(px(20.0))
+                        .text_color(theme::text_main())
+                        .flex_shrink_0(),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(theme::z(14.0))
+                                .text_color(theme::text_main())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(force_title),
+                        )
+                        .child(
+                            div()
+                                .text_size(theme::z(12.0))
+                                .text_color(theme::text_muted())
+                                .child(force_desc),
+                        ),
+                )
+                .on_click(cx.listener(|app, _evt, _win, cx| {
+                    cx.stop_propagation();
+                    app.show_force_push_dialog(cx);
+                })),
+        );
+    }
+
+    panel
 }

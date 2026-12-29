@@ -25,8 +25,10 @@ use crate::ui::history_context_menu::HistoryContextMenuAction;
 use crate::ui::ids::stable_id_slug;
 use crate::ui::settings_modal::SettingsField;
 use crate::ui::theme;
-use crate::ui::ui_state::{ActiveDialog, BranchSelectorMode, SidebarTab};
-use crate::ui::ui_state::{OpenRouterModelsState, SettingsScope, SettingsSection};
+use crate::ui::ui_state::{
+    ActiveDialog, BranchSelectorMode, MenuBackdrop, MenuDisplay, OpenRouterModelsState,
+    RepositoryDisplay, SettingsScope, SettingsSection, SidebarTab,
+};
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -410,8 +412,16 @@ struct AutomationSnapshot {
     selected_diff_is_submodule: bool,
     show_settings: bool,
     show_repo_selector: bool,
+    show_worktree_selector: bool,
     show_branch_selector: bool,
     show_network_dropdown: bool,
+    repository_display: String,
+    menu_display: String,
+    menu_backdrop: String,
+    sidebar_width: f32,
+    gd_worktree_width: f32,
+    gd_branch_width: f32,
+    gd_network_width: f32,
     active_dialog: String,
     network_action: Option<String>,
     ai_in_flight: bool,
@@ -609,6 +619,8 @@ enum AutomationNodeAction {
     ShowBranchSelector(bool),
     ShowRepoSelector(bool),
     ShowNetworkDropdown(bool),
+    ShowForcePushDialog,
+    ConfirmForcePush,
     ShowSettings(bool),
     SwitchBranch(String),
     StartCreateBranch,
@@ -652,6 +664,10 @@ enum AutomationNodeAction {
     TogglePullRebase,
     ChangeAiProvider(AiProvider),
     SetAppearance(theme::Appearance),
+    SetThemeFamily(theme::ThemeFamily),
+    SetRepositoryDisplay(RepositoryDisplay),
+    SetMenuDisplay(MenuDisplay),
+    SetMenuBackdrop(MenuBackdrop),
     ShowWorktreeSelector(bool),
     PruneWorktrees,
     ShowOpenRouterModelPicker,
@@ -941,6 +957,16 @@ impl GitSparkApp {
     }
 
     fn automation_snapshot(&self) -> AutomationSnapshot {
+        let gd_widths = self.gd_toolbar_widths(
+            self.settings.window_size.width,
+            self.repo.snapshot.is_some() && self.repo.worktrees.len() > 1,
+        );
+        let sidebar_width =
+            if self.repository_display() == RepositoryDisplay::GitHubDesktop {
+                gd_widths.sidebar
+            } else {
+                self.tabs_sidebar_width(self.settings.window_size.width)
+            };
         AutomationSnapshot {
             repo: self
                 .repo
@@ -1041,9 +1067,17 @@ impl GitSparkApp {
             selected_diff_is_submodule: self.selected_diff().is_some_and(|diff| diff.is_submodule),
             show_settings: self.nav.show_settings,
             show_repo_selector: self.nav.show_repo_selector,
+            show_worktree_selector: self.nav.show_worktree_selector,
             show_branch_selector: self.nav.show_branch_selector,
             show_network_dropdown: self.nav.show_network_dropdown
                 && self.network_dropdown_available(),
+            repository_display: self.repository_display().as_str().to_string(),
+            menu_display: self.menu_display().as_str().to_string(),
+            menu_backdrop: self.menu_backdrop().as_str().to_string(),
+            sidebar_width,
+            gd_worktree_width: gd_widths.worktree,
+            gd_branch_width: gd_widths.branch,
+            gd_network_width: gd_widths.network,
             active_dialog: active_dialog_name(&self.nav.active_dialog).to_string(),
             network_action: self.network.active_action.map(network_action_name),
             ai_in_flight: self.commit.ai_in_flight,
@@ -1126,6 +1160,9 @@ impl GitSparkApp {
     }
 
     fn automation_test_tree(&self) -> AutomationNode {
+        let gd_layout = self.repository_display() == RepositoryDisplay::GitHubDesktop;
+        let worktree_block_visible =
+            !gd_layout || (self.repo.snapshot.is_some() && self.repo.worktrees.len() > 1);
         let mut children = vec![
             automation_node(
                 "tab-changes",
@@ -1220,6 +1257,48 @@ impl GitSparkApp {
                     !self.nav.show_repo_selector,
                 )),
             ),
+            automation_node(
+                "toolbar-current-repository",
+                AutomationRole::Button,
+                Some("section-repo"),
+                Some("Current Repository"),
+                Some(AutomationNodeAction::ShowRepoSelector(
+                    !self.nav.show_repo_selector,
+                )),
+            )
+            .visible(gd_layout),
+            automation_node(
+                "toolbar-current-worktree",
+                AutomationRole::Button,
+                Some("section-worktree"),
+                Some("Current Worktree"),
+                Some(AutomationNodeAction::ShowWorktreeSelector(
+                    !self.nav.show_worktree_selector,
+                )),
+            )
+            .visible(worktree_block_visible)
+            .enabled(self.repo.snapshot.is_some()),
+            automation_node(
+                "toolbar-current-branch",
+                AutomationRole::Button,
+                Some("section-branch"),
+                Some("Current Branch"),
+                Some(AutomationNodeAction::ShowBranchSelector(
+                    !self.nav.show_branch_selector,
+                )),
+            )
+            .visible(true)
+            .enabled(self.repo.snapshot.is_some()),
+            automation_node(
+                "toolbar-fetch-origin",
+                AutomationRole::Button,
+                Some("section-network"),
+                Some("Fetch origin"),
+                Some(AutomationNodeAction::ShowNetworkDropdown(
+                    !self.nav.show_network_dropdown,
+                )),
+            )
+            .visible(true),
             automation_node(
                 "worktree-selector-toggle",
                 AutomationRole::Button,
@@ -1927,6 +2006,18 @@ impl GitSparkApp {
                     Some(AutomationNodeAction::ConfirmStashAndSwitch),
                 ),
             ]);
+            if let ActiveDialog::StashAndSwitch {
+                error: Some(error), ..
+            } = &self.nav.active_dialog
+            {
+                children.push(automation_node(
+                    "branch-switch-error",
+                    AutomationRole::Status,
+                    Some("branch-switch-error"),
+                    Some(error.as_str()),
+                    None,
+                ));
+            }
         }
 
         if matches!(self.nav.active_dialog, ActiveDialog::StashChanges) {
@@ -2130,6 +2221,25 @@ impl GitSparkApp {
                     Some("delete-branch-confirm"),
                     Some("Delete"),
                     Some(AutomationNodeAction::ConfirmDeleteBranch),
+                ),
+            ]);
+        }
+
+        if matches!(self.nav.active_dialog, ActiveDialog::ForcePush) {
+            children.extend([
+                automation_node(
+                    "force-push-cancel",
+                    AutomationRole::Button,
+                    Some("force-push-cancel"),
+                    Some("Cancel"),
+                    Some(AutomationNodeAction::CancelDialog),
+                ),
+                automation_node(
+                    "force-push-confirm",
+                    AutomationRole::Button,
+                    Some("force-push-confirm"),
+                    Some("I'm sure"),
+                    Some(AutomationNodeAction::ConfirmForcePush),
                 ),
             ]);
         }
@@ -2544,7 +2654,10 @@ impl GitSparkApp {
         let remote_name = snapshot.repo.remote_name.as_deref().unwrap_or("origin");
         let primary_action = NetworkAction::from_snapshot(snapshot);
         let primary_label = primary_action.title(remote_name);
-        let has_dropdown = matches!(primary_action, NetworkAction::Pull | NetworkAction::Push);
+        let has_dropdown = matches!(
+            primary_action,
+            NetworkAction::Pull | NetworkAction::Push | NetworkAction::PublishBranch
+        );
         let actions_enabled = self.network.active_action.is_none();
 
         let mut nodes = vec![
@@ -2598,6 +2711,29 @@ impl GitSparkApp {
 
         if self.nav.show_network_dropdown && has_dropdown {
             let fetch_label = format!("Fetch {remote_name}");
+            let mut children = vec![
+                automation_node(
+                    "network-dropdown-fetch",
+                    AutomationRole::Button,
+                    Some("network-dropdown-fetch"),
+                    Some(fetch_label.as_str()),
+                    Some(AutomationNodeAction::Network(NetworkAction::Fetch)),
+                )
+                .enabled(actions_enabled),
+            ];
+            if self.force_push_available() {
+                let force_push_label = format!("Force push {remote_name}");
+                children.push(
+                    automation_node(
+                        "network-dropdown-force-push",
+                        AutomationRole::Button,
+                        Some("network-dropdown-force-push"),
+                        Some(force_push_label.as_str()),
+                        Some(AutomationNodeAction::ShowForcePushDialog),
+                    )
+                    .enabled(actions_enabled),
+                );
+            }
             nodes.push(
                 automation_node(
                     "network-dropdown",
@@ -2606,16 +2742,7 @@ impl GitSparkApp {
                     Some("Network options"),
                     None,
                 )
-                .children(vec![
-                    automation_node(
-                        "network-dropdown-fetch",
-                        AutomationRole::Button,
-                        Some("network-dropdown-fetch"),
-                        Some(fetch_label.as_str()),
-                        Some(AutomationNodeAction::Network(NetworkAction::Fetch)),
-                    )
-                    .enabled(actions_enabled),
-                ]),
+                .children(children),
             );
         }
 
@@ -2627,7 +2754,12 @@ impl GitSparkApp {
             .snapshot
             .as_ref()
             .map(NetworkAction::from_snapshot)
-            .is_some_and(|action| matches!(action, NetworkAction::Pull | NetworkAction::Push))
+            .is_some_and(|action| {
+                matches!(
+                    action,
+                    NetworkAction::Pull | NetworkAction::Push | NetworkAction::PublishBranch
+                )
+            })
     }
 
     fn query_automation_nodes(&self, selector: &AutomationSelector) -> Vec<AutomationNode> {
@@ -3036,6 +3168,12 @@ impl GitSparkApp {
                 }
                 cx.notify();
             }
+            AutomationNodeAction::ShowForcePushDialog => {
+                self.show_force_push_dialog(cx);
+            }
+            AutomationNodeAction::ConfirmForcePush => {
+                self.confirm_force_push(cx);
+            }
             AutomationNodeAction::ShowSettings(show) => {
                 if show {
                     self.open_global_settings_modal(None, cx);
@@ -3122,7 +3260,7 @@ impl GitSparkApp {
             }
             AutomationNodeAction::ConfirmStashAndSwitch => {
                 let target_branch = match &self.nav.active_dialog {
-                    ActiveDialog::StashAndSwitch { target_branch } => target_branch.clone(),
+                    ActiveDialog::StashAndSwitch { target_branch, .. } => target_branch.clone(),
                     _ => {
                         return AutomationResponse::failure(
                             "stash-and-switch dialog is not active",
@@ -3309,6 +3447,18 @@ impl GitSparkApp {
             }
             AutomationNodeAction::SetAppearance(pref) => {
                 self.set_appearance(pref, None, cx);
+            }
+            AutomationNodeAction::SetThemeFamily(family) => {
+                self.set_theme_family(family, cx);
+            }
+            AutomationNodeAction::SetRepositoryDisplay(display) => {
+                self.set_repository_display(display, cx);
+            }
+            AutomationNodeAction::SetMenuDisplay(display) => {
+                self.set_menu_display(display, cx);
+            }
+            AutomationNodeAction::SetMenuBackdrop(backdrop) => {
+                self.set_menu_backdrop(backdrop, cx);
             }
             AutomationNodeAction::ShowOpenRouterModelPicker => {
                 self.settings_modal.show_model_picker = true;
@@ -4048,6 +4198,30 @@ fn settings_automation_nodes(app: &GitSparkApp) -> Vec<AutomationNode> {
             ]);
         }
         SettingsSection::Appearance => {
+            let current_family = theme::theme_family();
+            for (family, id, label) in [
+                (
+                    theme::ThemeFamily::Zed,
+                    "settings-theme-family-zed",
+                    "Zed One",
+                ),
+                (
+                    theme::ThemeFamily::GitHubDesktop,
+                    "settings-theme-family-github-desktop",
+                    "GitHub Desktop",
+                ),
+            ] {
+                nodes.push(
+                    automation_node(
+                        id,
+                        AutomationRole::Button,
+                        Some(id),
+                        Some(label),
+                        Some(AutomationNodeAction::SetThemeFamily(family)),
+                    )
+                    .selected(family == current_family),
+                );
+            }
             let current = theme::appearance();
             for (pref, id, label) in [
                 (theme::Appearance::Light, "settings-theme-light", "Light"),
@@ -4063,6 +4237,78 @@ fn settings_automation_nodes(app: &GitSparkApp) -> Vec<AutomationNode> {
                         Some(AutomationNodeAction::SetAppearance(pref)),
                     )
                     .selected(pref == current),
+                );
+            }
+            let current_repository_display = app.repository_display();
+            for (display, id, label) in [
+                (
+                    RepositoryDisplay::Tabs,
+                    "settings-repository-display-tabs",
+                    "Tabs",
+                ),
+                (
+                    RepositoryDisplay::GitHubDesktop,
+                    "settings-repository-display-github-desktop",
+                    "GitHub Desktop",
+                ),
+            ] {
+                nodes.push(
+                    automation_node(
+                        id,
+                        AutomationRole::Button,
+                        Some(id),
+                        Some(label),
+                        Some(AutomationNodeAction::SetRepositoryDisplay(display)),
+                    )
+                    .selected(display == current_repository_display),
+                );
+            }
+            let current_menu_display = app.menu_display();
+            for (display, id, label) in [
+                (
+                    MenuDisplay::Compact,
+                    "settings-menu-display-compact",
+                    "Compact",
+                ),
+                (
+                    MenuDisplay::GitHubDesktop,
+                    "settings-menu-display-github-desktop",
+                    "GitHub Desktop",
+                ),
+            ] {
+                nodes.push(
+                    automation_node(
+                        id,
+                        AutomationRole::Button,
+                        Some(id),
+                        Some(label),
+                        Some(AutomationNodeAction::SetMenuDisplay(display)),
+                    )
+                    .selected(display == current_menu_display),
+                );
+            }
+            let current_menu_backdrop = app.menu_backdrop();
+            for (backdrop, id, label) in [
+                (
+                    MenuBackdrop::Off,
+                    "settings-menu-backdrop-off",
+                    "Off",
+                ),
+                (
+                    MenuBackdrop::GitHubDesktop,
+                    "settings-menu-backdrop-github-desktop",
+                    "GitHub Desktop",
+                ),
+            ] {
+                nodes.push(
+                    automation_node(
+                        id,
+                        AutomationRole::Button,
+                        Some(id),
+                        Some(label),
+                        Some(AutomationNodeAction::SetMenuBackdrop(backdrop)),
+                    )
+                    .selected(backdrop == current_menu_backdrop),
                 );
             }
         }
@@ -4650,6 +4896,7 @@ fn active_dialog_name(dialog: &ActiveDialog) -> &'static str {
         ActiveDialog::CloneRepository => "clone_repository",
         ActiveDialog::DiscardStash => "discard_stash",
         ActiveDialog::PublishRepository => "publish_repository",
+        ActiveDialog::ForcePush => "force_push",
         ActiveDialog::About => "about",
     }
 }
@@ -4659,6 +4906,7 @@ fn network_action_name(action: NetworkAction) -> String {
         NetworkAction::Fetch => "fetch",
         NetworkAction::Pull => "pull",
         NetworkAction::Push => "push",
+        NetworkAction::ForcePush => "force_push",
         NetworkAction::PublishBranch => "publish_branch",
         NetworkAction::PublishRepository => "publish_repository",
     }

@@ -23,16 +23,205 @@ pub const NETWORK_SECTION_WIDTH: f32 = 231.0;
 pub const SECTION_DIVIDER_WIDTH: f32 = 1.0;
 pub const NETWORK_DROPDOWN_WIDTH: f32 = 300.0;
 
-/// Left edge of the network section, for anchoring its dropdown.
+/// GitHub Desktop's resizable toolbar/sidebar geometry.
 ///
-/// The branch and network sections are the only two children of the RIGHT
-/// resizable panel — the worktree section lives in the left one, an entirely
-/// separate positioned ancestor, since the panels were split. This used to
-/// also add the worktree section's width, back when all three sections sat
-/// in one row and the offset was measured from the window's own left edge
-/// instead of the right panel's.
-pub fn network_dropdown_left_offset() -> f32 {
-    BRANCH_SECTION_WIDTH + SECTION_DIVIDER_WIDTH
+/// The sidebar minimum and the right-block defaults are the values in
+/// GitHub Desktop's `app-store.ts`; the maximum is derived from the window
+/// rather than being a fixed number.
+pub const GD_SIDEBAR_MIN_WIDTH: f32 = 220.0;
+pub const GD_SIDEBAR_DEFAULT_WIDTH: f32 = 250.0;
+pub const GD_TOOLBAR_SECTION_DEFAULT_WIDTH: f32 = 230.0;
+pub const GD_TOOLBAR_RESIZE_HANDLE_WIDTH: f32 = 6.0;
+/// The Tabs layout keeps its existing right-hand toolbar blocks. Their total
+/// width is the space the sidebar must leave available.
+pub const TABS_TOOLBAR_RESERVED_WIDTH: f32 =
+    BRANCH_SECTION_WIDTH + SECTION_DIVIDER_WIDTH + NETWORK_SECTION_WIDTH;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GdResizeHandle {
+    Sidebar,
+    Worktree,
+    Branch,
+    Network,
+}
+
+impl GdResizeHandle {
+    pub const fn key(self) -> &'static str {
+        match self {
+            GdResizeHandle::Sidebar => "sidebar",
+            GdResizeHandle::Worktree => "worktree",
+            GdResizeHandle::Branch => "branch",
+            GdResizeHandle::Network => "network",
+        }
+    }
+
+    pub const fn default_width(self) -> f32 {
+        match self {
+            GdResizeHandle::Sidebar => GD_SIDEBAR_DEFAULT_WIDTH,
+            GdResizeHandle::Worktree
+            | GdResizeHandle::Branch
+            | GdResizeHandle::Network => GD_TOOLBAR_SECTION_DEFAULT_WIDTH,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GdToolbarWidthRequest {
+    pub sidebar: f32,
+    pub worktree: f32,
+    pub branch: f32,
+    pub network: f32,
+}
+
+impl Default for GdToolbarWidthRequest {
+    fn default() -> Self {
+        Self {
+            sidebar: GD_SIDEBAR_DEFAULT_WIDTH,
+            worktree: GD_TOOLBAR_SECTION_DEFAULT_WIDTH,
+            branch: GD_TOOLBAR_SECTION_DEFAULT_WIDTH,
+            network: GD_TOOLBAR_SECTION_DEFAULT_WIDTH,
+        }
+    }
+}
+
+impl GdToolbarWidthRequest {
+    pub fn with_width(self, handle: GdResizeHandle, width: f32) -> Self {
+        match handle {
+            GdResizeHandle::Sidebar => Self { sidebar: width, ..self },
+            GdResizeHandle::Worktree => Self { worktree: width, ..self },
+            GdResizeHandle::Branch => Self { branch: width, ..self },
+            GdResizeHandle::Network => Self { network: width, ..self },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GdToolbarWidths {
+    pub sidebar: f32,
+    pub worktree: f32,
+    pub branch: f32,
+    pub network: f32,
+}
+
+impl GdToolbarWidths {
+    pub fn width(self, handle: GdResizeHandle) -> f32 {
+        match handle {
+            GdResizeHandle::Sidebar => self.sidebar,
+            GdResizeHandle::Worktree => self.worktree,
+            GdResizeHandle::Branch => self.branch,
+            GdResizeHandle::Network => self.network,
+        }
+    }
+
+    pub fn scaled(self, factor: f32) -> Self {
+        Self {
+            sidebar: self.sidebar * factor,
+            worktree: self.worktree * factor,
+            branch: self.branch * factor,
+            network: self.network * factor,
+        }
+    }
+}
+
+/// Match GitHub Desktop's CSS-like constraint: a minimum wins when the
+/// computed maximum falls below it.
+fn gd_constrain(value: f32, min: f32, max: f32) -> f32 {
+    value.clamp(min, max.max(min))
+}
+
+pub fn sidebar_width_for_window(
+    window_width: f32,
+    reserved_width: f32,
+    requested_width: f32,
+) -> f32 {
+    let max_sidebar_width =
+        (window_width - reserved_width).max(GD_SIDEBAR_MIN_WIDTH);
+    gd_constrain(
+        requested_width,
+        GD_SIDEBAR_MIN_WIDTH,
+        max_sidebar_width,
+    )
+}
+
+pub fn tabs_sidebar_width(window_width: f32, requested_width: f32) -> f32 {
+    sidebar_width_for_window(
+        window_width,
+        TABS_TOOLBAR_RESERVED_WIDTH,
+        requested_width,
+    )
+}
+
+fn gd_right_toolbar_widths(
+    available: f32,
+    show_worktree: bool,
+    request: GdToolbarWidthRequest,
+) -> (f32, f32, f32) {
+    let num_buttons = if show_worktree { 3.0 } else { 2.0 };
+    let available = available.max(0.0);
+    let per_button = available / num_buttons;
+
+    let worktree_min = (per_button - 10.0).min(170.0);
+    let worktree_max = available - GD_TOOLBAR_SECTION_DEFAULT_WIDTH * 2.0;
+    let worktree = gd_constrain(request.worktree, worktree_min, worktree_max);
+
+    let branch_min = if GD_TOOLBAR_SECTION_DEFAULT_WIDTH > per_button {
+        per_button - 10.0
+    } else {
+        GD_TOOLBAR_SECTION_DEFAULT_WIDTH
+    };
+    let branch_max = available
+        - (if show_worktree { worktree } else { 0.0 })
+        - GD_TOOLBAR_SECTION_DEFAULT_WIDTH;
+    let branch = gd_constrain(request.branch, branch_min, branch_max);
+
+    let network_min = if GD_TOOLBAR_SECTION_DEFAULT_WIDTH > per_button {
+        per_button
+    } else {
+        GD_TOOLBAR_SECTION_DEFAULT_WIDTH
+    };
+    let network_max = available
+        - branch
+        - (if show_worktree { worktree } else { 0.0 });
+    let network = gd_constrain(request.network, network_min, network_max);
+
+    (worktree, branch, network)
+}
+
+/// Resolve the stored widths against the current window, left to right.
+///
+/// The right blocks are measured once against the width left at the sidebar
+/// minimum and then held fixed for this window. Their combined width is what
+/// the sidebar must leave available. Deliberately not recomputing the blocks
+/// after the sidebar moves is what keeps their boundaries from shifting as the
+/// sidebar reaches its maximum. Worktree still has priority over branch, which
+/// has priority over network when space is limited.
+pub fn gd_toolbar_widths(
+    window_width: f32,
+    show_worktree: bool,
+    request: GdToolbarWidthRequest,
+) -> GdToolbarWidths {
+    let available_at_sidebar_min = window_width - GD_SIDEBAR_MIN_WIDTH;
+    let (worktree, branch, network) =
+        gd_right_toolbar_widths(available_at_sidebar_min, show_worktree, request);
+    let reserved_right_width = if show_worktree {
+        worktree + branch + network
+    } else {
+        branch + network
+    };
+    let max_sidebar_width =
+        (window_width - reserved_right_width).max(GD_SIDEBAR_MIN_WIDTH);
+    let sidebar = gd_constrain(
+        request.sidebar,
+        GD_SIDEBAR_MIN_WIDTH,
+        max_sidebar_width,
+    );
+
+    GdToolbarWidths {
+        sidebar,
+        worktree,
+        branch,
+        network,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -57,7 +246,16 @@ pub fn render_toolbar_section(
     is_in_progress: bool,
     disabled: bool,
 ) -> Stateful<Div> {
-    let title_row = h_flex().items_center().child(title_label(title));
+    // GitHub Desktop's light toolbar is dark, so a closed section needs light
+    // text while an open one sits on the reading surface and needs the normal
+    // ramp. In Zed the two ramps coincide, so this changes nothing there.
+    let (title_color, muted_color) = if is_open {
+        (theme::text_main(), theme::text_muted())
+    } else {
+        (theme::toolbar_text(), theme::toolbar_text_muted())
+    };
+
+    let title_row = h_flex().items_center().child(title_label(title, title_color));
 
     let bg = if is_open {
         theme::bg()
@@ -69,16 +267,16 @@ pub fn render_toolbar_section(
         div().flex_shrink_0().child(
             Icon::new(IconName::LoaderCircle)
                 .size(z(CARET_ICON_SIZE))
-                .text_color(theme::text_muted()),
+                .text_color(muted_color),
         )
     } else if is_open {
         div().flex_shrink_0().child(
             Icon::new(IconName::ChevronUp)
                 .size(z(CARET_ICON_SIZE))
-                .text_color(theme::text_muted()),
+                .text_color(muted_color),
         )
     } else {
-        caret_icon()
+        caret_icon(muted_color)
     };
 
     h_flex()
@@ -90,21 +288,29 @@ pub fn render_toolbar_section(
         .pr(z(SECTION_INNER_PADDING))
         .gap(z(SECTION_GAP))
         .bg(bg)
-        .child(render_toolbar_icon(icon))
+        .child(render_toolbar_icon(icon, title_color))
         .child(
             v_flex()
                 .flex_1()
                 .gap(z(2.0))
                 .overflow_hidden()
-                .child(description_label(description))
+                .child(description_label(description, muted_color))
                 .child(title_row),
         )
         .child(caret)
         .when(disabled, |style| style.opacity(0.55))
         .when(!disabled, |style| {
-            style
-                .cursor_pointer()
-                .hover(|style| style.bg(theme::toolbar_hover_bg()))
+            style.cursor_pointer().hover(move |style| {
+                // An open section sits on `bg()`; in GitHub Desktop's light
+                // arm that is white while the closed toolbar is dark, so the
+                // hover fill has to come from the same arm as the background.
+                let hover = if is_open {
+                    theme::hover_bg()
+                } else {
+                    theme::toolbar_hover_bg()
+                };
+                style.bg(hover)
+            })
         })
 }
 
@@ -114,36 +320,39 @@ pub fn render_toolbar_section(
 
 pub fn render_network_parts(
     action_label: &str,
+    description: &str,
+    is_publish: bool,
     ahead: usize,
     behind: usize,
-    last_fetched: Option<&str>,
     is_in_flight: bool,
     show_dropdown: bool,
     disabled: bool,
 ) -> (Stateful<Div>, Stateful<Div>) {
-    let description = last_fetched
-        .map(|v| format!("Last fetched {v}"))
-        .unwrap_or_else(|| "Never fetched".to_string());
-
     let badges: Option<Div> = if ahead > 0 || behind > 0 {
         let mut row = h_flex().gap(z(4.0));
         if ahead > 0 {
-            row = row.child(count_badge(&format!("{ahead} \u{2191}")));
+            row = row.child(count_badge(
+                &format!("{ahead} \u{2191}"),
+                theme::toolbar_text(),
+            ));
         }
         if behind > 0 {
-            row = row.child(count_badge(&format!("{behind} \u{2193}")));
+            row = row.child(count_badge(
+                &format!("{behind} \u{2193}"),
+                theme::toolbar_text(),
+            ));
         }
         Some(row)
     } else {
         None
     };
 
-    // Icon: always rotate-cw for fetch, ArrowUp for push, ArrowDown for pull.
-    let is_fetch = {
-        let lower = action_label.to_ascii_lowercase();
-        !lower.starts_with("push") && !lower.starts_with("pull")
-    };
-    let is_push = action_label.to_ascii_lowercase().starts_with("push");
+    // Icon: rotate-cw for fetch, upload for publish, ArrowUp for push,
+    // ArrowDown for pull.
+    let lower_label = action_label.to_ascii_lowercase();
+    let is_fetch =
+        !is_publish && !lower_label.starts_with("push") && !lower_label.starts_with("pull");
+    let is_push = lower_label.starts_with("push");
 
     // Icon: rotate-cw spins for fetch; push/pull nudge toward the direction
     // commits are actually travelling and get a progress rail underneath —
@@ -154,7 +363,7 @@ pub fn render_network_parts(
             let svg_el = gpui::svg()
                 .path("icons/rotate-cw.svg")
                 .size(z(SECTION_ICON_SIZE))
-                .text_color(theme::text_main());
+                .text_color(theme::toolbar_text());
             if is_in_flight {
                 div()
                     .flex_shrink_0()
@@ -170,7 +379,9 @@ pub fn render_network_parts(
                 div().flex_shrink_0().child(svg_el).into_any_element()
             }
         } else {
-            let svg_path = if is_push {
+            let svg_path = if is_publish {
+                "icons/upload.svg"
+            } else if is_push {
                 "icons/arrow-up.svg"
             } else {
                 "icons/arrow-down.svg"
@@ -178,13 +389,13 @@ pub fn render_network_parts(
             let svg_el = gpui::svg()
                 .path(svg_path)
                 .size(z(SECTION_ICON_SIZE))
-                .text_color(theme::text_main());
+                .text_color(theme::toolbar_text());
             if is_in_flight {
                 // Positive nudges the arrow down (pull, toward the repo);
                 // negative nudges it up (push, out of the repo). `bounce`
                 // already shapes delta into a 0 -> 1 -> 0 sweep, so this is
                 // one smooth there-and-back per cycle, not a sawtooth.
-                let nudge: f32 = if is_push { -3.0 } else { 3.0 };
+                let nudge: f32 = if is_push || is_publish { -3.0 } else { 3.0 };
                 div()
                     .flex_shrink_0()
                     .child(
@@ -211,7 +422,7 @@ pub fn render_network_parts(
     let title_row = h_flex()
         .items_center()
         .gap(z(6.0))
-        .child(title_label(action_label));
+        .child(title_label(action_label, theme::toolbar_text()));
 
     let mut main_area = h_flex()
         .id("network-main")
@@ -227,7 +438,7 @@ pub fn render_network_parts(
                 .gap(z(2.0))
                 .overflow_hidden()
                 .child(title_row)
-                .child(description_label(&description)),
+                .child(description_label(&description, theme::toolbar_text_muted())),
         )
         .when(disabled, |style| style.opacity(0.55))
         .when(!disabled, |style| {
@@ -276,6 +487,12 @@ pub fn render_network_parts(
         gpui::transparent_black()
     };
 
+    let caret_color = if show_dropdown {
+        theme::text_muted()
+    } else {
+        theme::toolbar_text_muted()
+    };
+
     let caret_zone = div()
         .id("network-caret")
         .flex()
@@ -286,7 +503,7 @@ pub fn render_network_parts(
         .justify_center()
         .bg(caret_bg)
         .border_l_1()
-        .border_color(theme::toolbar_button_border())
+        .border_color(theme::toolbar_border())
         .child(
             Icon::new(if show_dropdown {
                 IconName::ChevronUp
@@ -294,13 +511,18 @@ pub fn render_network_parts(
                 IconName::ChevronDown
             })
             .size(z(CARET_ICON_SIZE))
-            .text_color(theme::text_muted()),
+            .text_color(caret_color),
         )
         .when(disabled, |style| style.opacity(0.55))
         .when(!disabled, |style| {
-            style
-                .cursor_pointer()
-                .hover(|style| style.bg(theme::toolbar_hover_bg()))
+            style.cursor_pointer().hover(move |style| {
+                let hover = if show_dropdown {
+                    theme::hover_bg()
+                } else {
+                    theme::toolbar_hover_bg()
+                };
+                style.bg(hover)
+            })
         });
 
     (main_area, caret_zone)
@@ -310,57 +532,57 @@ pub fn render_network_parts(
 // Reusable micro-elements
 // ---------------------------------------------------------------------------
 
-fn render_toolbar_icon(icon: ToolbarIcon) -> Div {
+fn render_toolbar_icon(icon: ToolbarIcon, color: Hsla) -> Div {
     match icon {
         ToolbarIcon::Name(name) => div().flex_shrink_0().child(
             Icon::new(name)
                 .size(z(SECTION_ICON_SIZE))
-                .text_color(theme::text_main()),
+                .text_color(color),
         ),
         ToolbarIcon::Svg(path) => div().flex_shrink_0().child(
             gpui::svg()
                 .path(path)
                 .size(z(SECTION_ICON_SIZE))
-                .text_color(theme::text_main()),
+                .text_color(color),
         ),
     }
 }
 
-fn caret_icon() -> Div {
+fn caret_icon(color: Hsla) -> Div {
     div().flex_shrink_0().child(
         Icon::new(IconName::ChevronDown)
             .size(z(CARET_ICON_SIZE))
-            .text_color(theme::text_muted()),
+            .text_color(color),
     )
 }
 
-fn description_label(text: &str) -> Div {
+fn description_label(text: &str, color: Hsla) -> Div {
     div()
         .text_size(z(theme::FONT_SIZE_SM))
-        .text_color(theme::text_muted())
+        .text_color(color)
         .overflow_x_hidden()
         .whitespace_nowrap()
         .child(text.to_string())
 }
 
-fn title_label(text: &str) -> Div {
+fn title_label(text: &str, color: Hsla) -> Div {
     div()
         .text_size(z(theme::FONT_SIZE))
-        .text_color(theme::text_main())
+        .text_color(color)
         .font_weight(FontWeight::SEMIBOLD)
         .overflow_x_hidden()
         .whitespace_nowrap()
         .child(text.to_string())
 }
 
-fn count_badge(text: &str) -> Div {
+fn count_badge(text: &str, color: Hsla) -> Div {
     div()
         .px(z(6.0))
         .py(z(2.0))
         .rounded(z(BADGE_PILL_RADIUS))
         .bg(theme::toolbar_badge_bg())
         .text_size(z(theme::FONT_SIZE_XS))
-        .text_color(theme::text_main())
+        .text_color(color)
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.to_string())
 }
@@ -370,5 +592,151 @@ fn count_badge(text: &str) -> Div {
 // ---------------------------------------------------------------------------
 
 pub fn vertical_divider() -> Divider {
-    Divider::vertical().color(theme::toolbar_button_border())
+    Divider::vertical().color(theme::toolbar_border())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        GD_SIDEBAR_MIN_WIDTH, GdToolbarWidthRequest, TABS_TOOLBAR_RESERVED_WIDTH,
+        gd_toolbar_widths, tabs_sidebar_width,
+    };
+
+    #[test]
+    fn github_desktop_defaults_are_250_and_230() {
+        let widths = gd_toolbar_widths(1400.0, true, GdToolbarWidthRequest::default());
+
+        assert_eq!(widths.sidebar, 250.0);
+        assert_eq!(widths.worktree, 230.0);
+        assert_eq!(widths.branch, 230.0);
+        assert_eq!(widths.network, 230.0);
+
+        let without_worktree =
+            gd_toolbar_widths(1400.0, false, GdToolbarWidthRequest::default());
+        assert_eq!(without_worktree.sidebar, 250.0);
+        assert_eq!(without_worktree.branch, 230.0);
+        assert_eq!(without_worktree.network, 230.0);
+    }
+
+    #[test]
+    fn sidebar_maximum_is_window_minus_the_default_right_blocks() {
+        let request = GdToolbarWidthRequest {
+            sidebar: 10_000.0,
+            ..GdToolbarWidthRequest::default()
+        };
+
+        assert_eq!(
+            gd_toolbar_widths(1200.0, true, request).sidebar,
+            1200.0 - 3.0 * 230.0
+        );
+        assert_eq!(
+            gd_toolbar_widths(1200.0, false, request).sidebar,
+            1200.0 - 2.0 * 230.0
+        );
+    }
+
+    #[test]
+    fn sidebar_minimum_is_220_even_on_narrow_windows() {
+        let request = GdToolbarWidthRequest {
+            sidebar: 400.0,
+            ..GdToolbarWidthRequest::default()
+        };
+
+        let widths = gd_toolbar_widths(900.0, true, request);
+        assert_eq!(widths.sidebar, GD_SIDEBAR_MIN_WIDTH);
+        assert_eq!(widths.worktree, 220.0);
+        assert_eq!(widths.branch, 230.0);
+        assert_eq!(widths.network, 230.0);
+    }
+
+    #[test]
+    fn right_blocks_shrink_in_worktree_branch_network_order() {
+        let request = GdToolbarWidthRequest {
+            sidebar: 400.0,
+            ..GdToolbarWidthRequest::default()
+        };
+
+        let widths = gd_toolbar_widths(880.0, true, request);
+        assert_eq!(widths.sidebar, GD_SIDEBAR_MIN_WIDTH);
+        assert_eq!(widths.worktree, 200.0);
+        assert_eq!(widths.branch, 230.0);
+        assert_eq!(widths.network, 230.0);
+        assert!((widths.sidebar + widths.worktree + widths.branch + widths.network - 880.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn resized_widths_are_constrained_against_the_window() {
+        let request = GdToolbarWidthRequest {
+            sidebar: 250.0,
+            worktree: 260.0,
+            branch: 300.0,
+            network: 270.0,
+        };
+        let wide = gd_toolbar_widths(1200.0, true, request);
+        assert_eq!(wide.worktree, 260.0);
+        assert_eq!(wide.branch, 300.0);
+        assert_eq!(wide.network, 270.0);
+
+        let narrow = gd_toolbar_widths(960.0, true, request);
+        assert_eq!(narrow.sidebar, 220.0);
+        assert_eq!(narrow.worktree, 260.0);
+        assert_eq!(narrow.branch, 250.0);
+        assert_eq!(narrow.network, 230.0);
+    }
+
+    #[test]
+    fn sidebar_limit_preserves_widened_right_blocks() {
+        let request = GdToolbarWidthRequest {
+            sidebar: 10_000.0,
+            worktree: 230.0,
+            branch: 320.0,
+            network: 250.0,
+        };
+        let widths = gd_toolbar_widths(1200.0, true, request);
+
+        assert_eq!(widths.sidebar, 400.0);
+        assert_eq!(widths.worktree, 230.0);
+        assert_eq!(widths.branch, 320.0);
+        assert_eq!(widths.network, 250.0);
+        assert!(
+            (widths.sidebar + widths.worktree + widths.branch + widths.network - 1200.0)
+                .abs()
+                < 0.01
+        );
+    }
+
+    #[test]
+    fn right_block_boundaries_do_not_shift_at_sidebar_maximum() {
+        let request = GdToolbarWidthRequest {
+            sidebar: 10_000.0,
+            worktree: 180.0,
+            branch: 180.0,
+            network: 180.0,
+        };
+        let widths = gd_toolbar_widths(950.0, true, request);
+
+        assert_eq!(widths.sidebar, 310.0);
+        assert_eq!(widths.worktree, 180.0);
+        assert_eq!(widths.branch, 230.0);
+        assert_eq!(widths.network, 230.0);
+        assert!(
+            (widths.sidebar + widths.worktree + widths.branch + widths.network - 950.0)
+                .abs()
+                < 0.01
+        );
+    }
+
+    #[test]
+    fn tabs_sidebar_uses_the_same_minimum_default_and_window_limit() {
+        assert_eq!(tabs_sidebar_width(1400.0, 250.0), 250.0);
+        assert_eq!(
+            tabs_sidebar_width(1400.0, 10_000.0),
+            1400.0 - TABS_TOOLBAR_RESERVED_WIDTH
+        );
+        assert_eq!(
+            tabs_sidebar_width(600.0, 400.0),
+            GD_SIDEBAR_MIN_WIDTH
+        );
+        assert_eq!(TABS_TOOLBAR_RESERVED_WIDTH, 532.0);
+    }
 }

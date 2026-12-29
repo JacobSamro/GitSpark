@@ -1,10 +1,7 @@
-use std::path::PathBuf;
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Icon, IconName, h_flex, v_flex};
-use rfd::FileDialog;
 
 use crate::ui::app::{GitSparkApp, RepositoryField};
 use crate::ui::text_field::render_text_content;
@@ -449,7 +446,7 @@ fn render_text_box(
         .h(theme::z(30.0))
         .flex()
         .items_center()
-        .bg(theme::bg())
+        .bg(theme::input_bg())
         .border_1()
         .border_color(border)
         .px(theme::z(8.0))
@@ -492,27 +489,8 @@ fn render_browse_button(
                 .text_color(theme::text_main())
                 .child("Choose..."),
         )
-        .on_click(cx.listener(move |app, _evt, _win, cx| {
-            let Some(path) = FileDialog::new().pick_folder() else {
-                return;
-            };
-            let path = normalize_dialog_path(path);
-            match field {
-                RepositoryField::CreatePath => {
-                    app.repo.create_repo_path = path;
-                    app.repository_create_path_cursor = app.repo.create_repo_path.len();
-                    app.repository_create_path_selection = None;
-                    app.repository_active_field = Some(RepositoryField::CreatePath);
-                }
-                RepositoryField::ClonePath => {
-                    app.repo.clone_repo_path = path;
-                    app.repository_clone_path_cursor = app.repo.clone_repo_path.len();
-                    app.repository_clone_path_selection = None;
-                    app.repository_active_field = Some(RepositoryField::ClonePath);
-                }
-                _ => {}
-            }
-            cx.notify();
+        .on_click(cx.listener(move |app, _evt, win, cx| {
+            app.pick_repository_folder(field, Some(win), cx);
         }))
 }
 
@@ -593,8 +571,4 @@ fn render_footer(
                     }
                 })),
         )
-}
-
-fn normalize_dialog_path(path: PathBuf) -> String {
-    path.to_string_lossy().to_string()
 }

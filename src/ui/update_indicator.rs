@@ -63,17 +63,26 @@ pub fn render(
             .items_center()
             .px(z(theme::SPACE_3))
             .text_size(z(theme::FONT_SIZE_SM))
-            .child(div().text_color(theme::text_muted()).child(label))
+            .child(div().text_color(theme::toolbar_text_muted()).child(label))
             .into_any_element();
     };
 
     // Hand-rolled rather than `kit::button` for two reasons the kit should not
-    // absorb: it has to fit a 38px title bar, and its label is white in both
-    // themes. That is why the fill is `update_button_bg()` and not `accent()`
-    // — see the note on that token.
-    let (bg, hover_bg) = match variant {
-        Indicator::Primary => (theme::update_button_bg(), theme::update_button_hover_bg()),
-        Indicator::Secondary => (theme::surface_bg(), theme::toolbar_hover_bg()),
+    // absorb: it has to fit a 38px title bar, and its primary label is white in
+    // both themes. That is why the fill is `update_button_bg()` and not
+    // `accent()` — see the note on that token. The retry state sits on the
+    // toolbar surface instead, so it takes the toolbar's own text colour.
+    let (bg, hover_bg, text_color) = match variant {
+        Indicator::Primary => (
+            theme::update_button_bg(),
+            theme::update_button_hover_bg(),
+            gpui::white(),
+        ),
+        Indicator::Secondary => (
+            theme::toolbar_hover_bg(),
+            theme::toolbar_hover_bg(),
+            theme::toolbar_text(),
+        ),
     };
 
     h_flex()
@@ -91,7 +100,7 @@ pub fn render(
         .child(
             div()
                 .text_size(z(theme::FONT_SIZE_SM))
-                .text_color(gpui::white())
+                .text_color(text_color)
                 .child(label),
         )
         .into_any_element()

@@ -112,7 +112,7 @@ pub fn filter_input(
         } else {
             theme::surface_bg_alt()
         })
-        .bg(theme::bg())
+        .bg(theme::input_bg())
         .cursor_text()
         .child(
             Icon::new(IconName::Search)

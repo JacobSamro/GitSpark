@@ -1,3 +1,4 @@
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::{Icon, IconName, h_flex, v_flex};
 
@@ -9,6 +10,7 @@ use crate::ui::theme;
 pub(super) fn render_repo_selector_panel(
     app: &GitSparkApp,
     repo_filter_focused: bool,
+    fill_height: bool,
     cx: &mut Context<GitSparkApp>,
 ) -> Div {
     let recent_repos = app.settings.recent_repos.clone();
@@ -20,6 +22,15 @@ pub(super) fn render_repo_selector_panel(
         .unwrap_or_default();
 
     // --- Header: current repo + caret up ---
+    //
+    // The header sits on the toolbar surface. GitHub Desktop's toolbar stays
+    // dark in both arms, so its text must stay light there even though the
+    // rest of this panel follows the normal (possibly light) text ramp.
+    let (header_fg, header_muted) = if theme::theme_family() == theme::ThemeFamily::GitHubDesktop {
+        (theme::toolbar_text(), theme::toolbar_text_muted())
+    } else {
+        (theme::text_main(), theme::text_muted())
+    };
     let _header = h_flex()
         .id("repo-selector-header")
         .w_full()
@@ -27,7 +38,7 @@ pub(super) fn render_repo_selector_panel(
         .flex_shrink_0()
         .bg(theme::toolbar_bg())
         .border_b_1()
-        .border_color(theme::toolbar_button_border())
+        .border_color(theme::toolbar_border())
         .px(px(10.0))
         .gap(px(10.0))
         .items_center()
@@ -41,7 +52,7 @@ pub(super) fn render_repo_selector_panel(
             div().flex_shrink_0().child(
                 gpui_component::Icon::new(gpui_component::IconName::FolderOpen)
                     .size(px(16.0))
-                    .text_color(theme::text_main()),
+                    .text_color(header_fg),
             ),
         )
         // Text stack
@@ -53,13 +64,13 @@ pub(super) fn render_repo_selector_panel(
                 .child(
                     div()
                         .text_size(theme::z(theme::FONT_SIZE_SM))
-                        .text_color(theme::text_muted())
+                        .text_color(header_muted)
                         .child("Current Repository"),
                 )
                 .child(
                     div()
                         .text_size(theme::z(theme::FONT_SIZE))
-                        .text_color(theme::text_main())
+                        .text_color(header_fg)
                         .font_weight(FontWeight::SEMIBOLD)
                         .overflow_x_hidden()
                         .whitespace_nowrap()
@@ -71,7 +82,7 @@ pub(super) fn render_repo_selector_panel(
             div().flex_shrink_0().child(
                 gpui_component::Icon::new(gpui_component::IconName::ChevronUp)
                     .size(px(10.0))
-                    .text_color(theme::text_muted()),
+                    .text_color(header_muted),
             ),
         );
 
@@ -104,8 +115,8 @@ pub(super) fn render_repo_selector_panel(
                 .border_color(theme::surface_bg_alt())
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::toolbar_hover_bg()))
-                .on_click(cx.listener(|app, _evt, _win, cx| {
-                    app.open_repo_dialog(cx);
+                .on_click(cx.listener(|app, _evt, win, cx| {
+                    app.open_repo_dialog(Some(win), cx);
                 }))
                 .child(
                     h_flex()
@@ -264,9 +275,16 @@ pub(super) fn render_repo_selector_panel(
     // panel now hangs directly beneath the control that summons it.
     v_flex()
         .w(px(REPO_SELECTOR_WIDTH))
-        .max_h(px(REPO_SELECTOR_MAX_HEIGHT))
+        .when(fill_height, |style| style.flex_1().min_h_0())
+        .when(!fill_height, |style| {
+            style.max_h(px(REPO_SELECTOR_MAX_HEIGHT))
+        })
         .bg(theme::overlay_bg())
-        .rounded(theme::z(theme::CORNER_RADIUS))
+        // Compact dropdowns hang from the toolbar with rounded bottom corners
+        // only. GitHub Desktop's full-height foldouts are square.
+        .when(!fill_height, |style| {
+            style.rounded_b(theme::z(theme::CORNER_RADIUS))
+        })
         .border_1()
         .border_color(theme::border())
         .shadow_lg()

@@ -17,49 +17,10 @@ enum BranchListItem {
     Branch(BranchInfo),
 }
 
-pub(super) fn render_branch_selector_overlay(
+pub(super) fn render_branch_selector_panel(
     app: &GitSparkApp,
     branch_filter_focused: bool,
-    cx: &mut Context<GitSparkApp>,
-) -> Div {
-    let backdrop = div()
-        .id("branch-selector-backdrop")
-        .absolute()
-        .top(theme::z(theme::TOOLBAR_HEIGHT))
-        .left_0()
-        .w_full()
-        .bottom_0()
-        .on_click(cx.listener(|app, _evt, _win, cx| {
-            app.nav.show_branch_selector = false;
-            app.nav.branch_selector_mode = BranchSelectorMode::Switch;
-            app.repo.pending_cherry_pick_oid = None;
-            cx.notify();
-        }));
-
-    let panel = render_branch_selector_panel(app, branch_filter_focused, cx)
-        .id("branch-selector-panel")
-        .on_click(|_evt, _win, cx| cx.stop_propagation())
-        .absolute()
-        .top(theme::z(theme::TOOLBAR_HEIGHT))
-        // The branch section is the right panel's first child, so its own
-        // left edge already lines up with the panel's — no offset needed.
-        .left_0()
-        .w(px(360.0))
-        .h(px(486.0))
-        .shadow_lg();
-
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .child(backdrop)
-        .child(panel)
-}
-
-fn render_branch_selector_panel(
-    app: &GitSparkApp,
-    branch_filter_focused: bool,
+    fill_height: bool,
     cx: &mut Context<GitSparkApp>,
 ) -> Div {
     let snapshot = app.repo.snapshot.as_ref();
@@ -103,6 +64,10 @@ fn render_branch_selector_panel(
     v_flex()
         .size_full()
         .bg(theme::panel_bg())
+        .when(!fill_height, |style| {
+            style.rounded_b(theme::z(theme::CORNER_RADIUS))
+        })
+        .overflow_hidden()
         .child(filter_bar)
         .child(
             div()

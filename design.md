@@ -1,10 +1,11 @@
 # GitSpark — Desktop Design System
 
-The visual language for the GPUI desktop client. It is **Zed One Dark,
-deepened**, with a **One Light** arm — chosen because GPUI *is* Zed's
+The visual language for the GPUI desktop client. The default family is **Zed
+One Dark, deepened**, with a **One Light** arm — chosen because GPUI *is* Zed's
 framework, so every measurement here is one the renderer already ships in
 production, and the implementation has a reference you can open and compare
-against.
+against. A second family, **GitHub Desktop**, mirrors that app's own light and
+dark palettes (§13.1).
 
 Surfaces are a darkened derivation: stock One Dark bottoms out at `#282c33`,
 a fairly light "dark", so the ramp sits about two stops below it. The *hues* —
@@ -292,9 +293,10 @@ Two real radii. A third would be noticed.
 | `TOOLBAR_HEIGHT` | 50 | Fixed. Matches GitHub Desktop. |
 | `STATUS_BAR_HEIGHT` | 26 | Fixed. |
 | `SIDEBAR_WIDTH` / `SIDEBAR_MIN_WIDTH` | 260 / 220 | Resizable via `h_resizable`. |
-| `WORKTREE_SECTION_WIDTH` | 220 | Toolbar section 2. |
 | `BRANCH_SECTION_WIDTH` | 300 | Toolbar section 3. |
 | `NETWORK_SECTION_WIDTH` | 231 | Toolbar section 4. |
+| `GD_SIDEBAR_MIN_WIDTH` / `GD_SIDEBAR_DEFAULT_WIDTH` | 220 / 250 | GitHub Desktop layout sidebar. |
+| `GD_TOOLBAR_SECTION_DEFAULT_WIDTH` | 230 | Default for each resizable GitHub Desktop toolbar block. |
 | `ROW_HEIGHT` / `ROW_HEIGHT_COMPACT` | 32 / 28 | List rows. `uniform_list` needs these exact. |
 | `CONTROL_HEIGHT` | 34 | Buttons, fields, dropdown triggers. |
 | `TAB_HEIGHT` | 34 | Sidebar tab bar. |
@@ -458,14 +460,12 @@ state all belong to *one* repository, so the control that chooses the
 repository has to sit above the controls that read from it. Switching a tab
 visibly changes everything beneath it.
 
-Sharing the title bar rather than taking a strip below it is deliberate too.
-That band held nothing but the traffic lights and the update indicator, and a
-separate strip underneath spent another 36px saying nothing. The row is
-`TITLEBAR_HEIGHT`, inset by `TRAFFIC_LIGHT_INSET` on macOS to clear the
-lights; on platforms with no native title bar there is nothing to clear and
-the row is the strip alone. Tabs stretch to the full row height, so the active
-one's fill meets the toolbar and its accent rail sits on the window's top
-edge.
+On macOS the tabs share the window's title-bar row with the traffic lights and
+update indicator. On Windows/Linux the title strip is the GitHub Desktop-style
+menu bar (§8.4c), so the tabs get their own `TITLEBAR_HEIGHT` row directly
+below it instead of a second control inside the menu strip. Tabs stretch to
+the full row height, so the active one's fill meets the toolbar and its accent
+rail sits on the window's top edge.
 
 | Property | Value |
 |---|---|
@@ -483,6 +483,19 @@ worktree section took the vacated slot, because it sits directly above the
 sidebar and the sidebar lists that worktree's changes. The repository *list*
 did not disappear: it is what `+` opens, and picking from it opens a new tab.
 
+This tab strip is the default **Tabs** value of the Repository Display setting
+in Appearance. **GitHub Desktop** replaces it with four toolbar blocks:
+Current repository, Current worktree (only when more than one worktree
+exists), Current branch and Fetch origin. Switching representations preserves
+the active repository, tab order, selected worktree, branch and pending network
+operation.
+
+The GitHub Desktop layout keeps the column split: Current repository sits
+above the sidebar and takes its width, so the first block stays aligned when
+the sidebar is resized. Current worktree, Current branch and Fetch origin use
+GitHub Desktop's resizable widths — 230px by default — and are not stretched
+across the row.
+
 That list is a **drop-down under `+`**, not a panel. It began as a sidebar
 takeover, which meant clicking a control at the far right of the window made a
 panel appear at the far left — the two were never visibly connected.
@@ -497,7 +510,40 @@ the same working tree.
 **Keys.** `⌘T` opens the list, `⌘W` closes the active tab, `⌃Tab` /
 `⌃⇧Tab` and `⌘⇧]` / `⌘⇧[` cycle. **Not** `⌘1`–`⌘9`: those already switch
 between Changes and History, which is a far more frequent move than switching
-repository.
+repository. On Windows/Linux the primary modifier is `Ctrl` (not `Win`), so
+the menu hints read `Ctrl+T`, `Ctrl+W`, etc.
+
+### 8.4c Window chrome and menu bar — `ui::titlebar`
+
+Windows and Linux use a client-side title strip (28px, GitHub Desktop's
+`--win32-title-bar-height`) holding `File`, `Edit`, `View`, `Repository`,
+`Branch`, `Help`, the drag region, the update indicator and — on Windows —
+the minimize / maximize-restore / close buttons. macOS keeps its system menu
+bar and traffic lights and does not mount this row.
+
+- The menus are built from the same `App::set_menus` definitions macOS uses.
+  The Windows/Linux top level starts at `File` and has no `GitSpark` app menu;
+  `About` and `Check for Updates` live under `Help`, and `Settings` is
+  `File ▸ Options` as in GitHub Desktop. The Edit items synthesize the
+  platform keystroke the focused field already handles.
+- Menu enablement (`MenuAvailability`) changes with repository state, so the
+  menu bar is rebuilt when that state changes rather than caching the first
+  frame's enablement.
+- The strip uses `titlebar_bg()` / `toolbar_text()`. In the GitHub Desktop
+  family it stays dark in both appearance arms; the Zed family follows
+  Light/Dark. Popup menus use the synced `gpui_component` popover tokens
+  (§13.1).
+- Window controls: 45px × bar height, `WindowControlArea::{Min,Max,Close}`,
+  close hover uses `danger()`. Do **not** add `prevent_default` to their
+  mouse-down handler on GPUI 0.2.2: it suppresses the native non-client
+  button press and the controls silently stop working.
+- The repository-tab strip sits in the row below (or in the title row on
+  macOS), never inside the menu strip.
+
+The gear in the commit form is GitHub Desktop's "Configure commit options"
+button, not Settings. Global settings are reached through `File ▸ Options`
+(macOS: the app menu). Until commit options are ported the gear is omitted
+rather than wired to the wrong panel.
 
 ### 8.5 Tag — `kit::tag`
 
@@ -560,6 +606,52 @@ The list loads lazily on open rather than on every refresh: it is a separate
 from the snapshot alone. The call is synchronous because it reads a few
 administrative files and returns in single-digit milliseconds — threading it
 would make the panel open empty and fill in late.
+
+The Appearance **Dropdown Menus** setting controls picker geometry
+independently of the toolbar layout. **Compact** (default) keeps the capped
+panels. **GitHub Desktop** opens Current repository, Current worktree and
+Current branch down to the status bar, which stays visible; the Fetch origin
+menu stays content-sized because it is a multi-option menu rather than a
+foldout. When Repository Display is also GitHub Desktop, the Current
+repository dropdown is as wide as the Changes/History sidebar. In the Tabs
+layout, or in Compact menu mode, it keeps its fixed width.
+
+The Appearance **Menu Backdrop** setting dims the content behind any open
+toolbar picker when set to GitHub Desktop — 40% black in the light arm and
+50% in the dark arm, matching GitHub Desktop's foldout overlay. Off (default)
+keeps the transparent backdrop. All toolbar pickers are mounted at the window
+root so their panels and this backdrop paint above the resizable-panel
+splitter, and they end above the status bar.
+
+The sidebar uses the same resize behavior in both layouts: 250px by default,
+220px minimum, and a maximum of the window width minus the space needed by
+the right toolbar. Tabs reserves its existing branch + divider + network total
+(532px). The GitHub Desktop layout uses that app's resizable right blocks:
+worktree, branch and network default to 230px each, have 6px-wide handles
+centered on their right edges, and compute their limits from the space left
+after the sidebar in worktree → branch → network order. The sidebar maximum
+is computed from the effective right-block widths, so widened blocks are not
+squeezed or clipped when the sidebar reaches its limit. Right-block widths are
+resolved once per window and are not recomputed as the sidebar moves, so their
+boundaries stay fixed up to and at the limit. A double-click on a handle
+restores its default (250px for the sidebar). GD widths are CSS-like logical
+pixels and scale with app zoom. Widths are persisted; when the window narrows,
+the displayed values are constrained without discarding the stored value, so
+they return when the window grows.
+
+The `Fetch origin` dropdown is left-aligned with the start of the network
+toolbar block in both Compact and GitHub Desktop menu modes, not with its
+caret.
+
+All toolbar pickers, including the command-block menu, are square in
+GitHub Desktop menu mode. In Compact mode only their bottom corners are
+rounded; top corners stay square, including on the Current branch panel.
+Panels with rounded corners clip their hover rows/backgrounds to the panel
+shape so a rectangular hover fill cannot leave a dot in a corner. The command
+block's left edge is the same coordinate as the dropdown's left edge in both
+layouts; the Tabs section divider occupies a real 1px layout slot rather than
+only painting over the boundary, and the Tabs Current Branch section's 300px
+width lives on a plain wrapper because the section itself owns `flex_1`.
 
 ### 8.11 Text field
 
@@ -764,6 +856,59 @@ budgeting for if you add a third arm:
    it should take the ink hue at lower opacity.
 7. **Syntax must be re-picked, not lightened.** One Light chosen for white,
    not One Dark brightened — the pastels vanish otherwise.
+
+### 13.1 Theme families
+
+`AppSettings.theme_family` selects **Zed One** (default, the tables above) or
+**GitHub Desktop**; the Light / Dark / System setting then picks the arm of
+whichever family is active. GitHub Desktop's Light and Dark are not separate
+settings values — the OS-following `System` option is the third choice, exactly
+as in GitHub Desktop's own Appearance preferences.
+
+The GitHub Desktop arm is transcribed from
+`desktop/app/styles/_variables.scss` (light) and
+`desktop/app/styles/themes/_dark.scss` (dark), with Primer v4 resolved:
+`$gray-900` is `#24292e`, `$blue` is `#0366d6`. Key mappings:
+
+| Token | Zed One dark / light | GitHub Desktop dark / light |
+|---|---|---|
+| `bg()` | `#0e1013` / `#ffffff` | `#24292e` / `#ffffff` |
+| `panel_bg()` | `#15171b` / `#f2f2f3` | `#24292e` / `#ffffff` |
+| `surface_bg()` | `#1a1d22` / `#eaeaeb` | `#2f363d` / `#f6f8fa` |
+| `surface_bg_muted()` | `#0a0c0f` / `#f7f7f8` | `#2b3137` / `#f6f8fa` |
+| `border()` | `#2a2f37` / `#c9c9ca` | `#141414` / `#e1e4e8` |
+| `text_main()` | `#d3d7de` / `#383a41` | `#f6f8fa` / `#24292e` |
+| `text_muted()` | `#868d99` / `#6b6d76` | `#959da5` / `#6a737d` |
+| `accent()` | `#74ade8` / `#4257c9` | `#0366d6` / `#0366d6` |
+| `hover_bg()` | `#22262d` / `#e6e6e8` | `#2f363d` / `#f6f8fa` |
+| `selected_bg()` | `#2b3039` / `#d8deef` | `#444d56` / `#ebeef1` |
+| `titlebar_bg()` | = `panel_bg()` | `#24292e` / `#24292e` |
+| `sidebar_bg()` | = `panel_bg()` | = `bg()` |
+| `sidebar_header_bg()` | = `surface_bg()` | `#2b3137` / `#f6f8fa` |
+| `commit_form_bg()` | = `panel_bg()` | `#2b3137` / `#f6f8fa` |
+| `input_bg()` | = `bg()` | `#1d2125` / `#ffffff` |
+| `toolbar_bg()` | = `panel_bg()` | `#1d2125` / `#24292e` |
+| `toolbar_text()` | = `text_main()` | `#f6f8fa` / `#ffffff` |
+| `syntax_keyword()` | `#b477cf` / `#a626a4` | `#f97583` / `#d73a49` |
+| `syntax_string()` | `#a1c181` / `#3f8a3a` | `#ffab70` / `#032f62` |
+| `syntax_number()` | `#bf956a` / `#8a5a00` | `#79b8ff` / `#005cc5` |
+
+Two GitHub Desktop behaviours are easy to miss:
+
+- **The light toolbar is dark.** `--toolbar-background-color` is `$gray-900`
+  in the light theme too, and the open/active toolbar section flips to the
+  reading surface (`bg()`) with the normal text ramp. That is why the toolbar
+  and title bar have their own text tokens (`toolbar_text()`,
+  `toolbar_text_muted()`) rather than reusing `text_main()`.
+- **Diff and list rows already come from GitHub Desktop** (§3.4), so those
+  tokens mostly share one value across both families. The exceptions that used
+  to drift from the source (`diff_hover_bg` light, `diff_selected_fg` dark,
+  `line_num_color`, `diff_hunk_fg`) are family-aware so the Zed arm keeps what
+  it shipped with.
+- **The window frame is part of the palette on Windows.** There is no native
+  title bar there any more: the menu strip in §8.4c *is* the title bar, so it
+  takes `titlebar_bg()` / `toolbar_text()` directly and follows the same
+  palette rules as the rest of the chrome.
 
 ---
 

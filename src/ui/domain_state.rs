@@ -12,6 +12,7 @@ pub enum NetworkAction {
     Fetch,
     Pull,
     Push,
+    ForcePush,
     #[allow(dead_code)]
     PublishBranch,
     PublishRepository,
@@ -21,6 +22,16 @@ impl NetworkAction {
     pub fn from_snapshot(snapshot: &RepoSnapshot) -> Self {
         if snapshot.repo.remote_name.is_none() {
             return Self::PublishRepository;
+        }
+        let named_branch = !matches!(
+            snapshot.repo.current_branch.as_str(),
+            "" | "HEAD" | "detached HEAD"
+        );
+        // A branch that has never been published has no upstream, so git
+        // reports no ahead/behind counts at all. GitHub Desktop calls that
+        // state Publish branch, not Fetch.
+        if named_branch && snapshot.repo.head_oid.is_some() && !snapshot.repo.has_upstream {
+            return Self::PublishBranch;
         }
         if snapshot.repo.behind > 0 {
             Self::Pull
@@ -36,6 +47,7 @@ impl NetworkAction {
             Self::Fetch => format!("Fetch {remote_name}"),
             Self::Pull => format!("Pull {remote_name}"),
             Self::Push => format!("Push {remote_name}"),
+            Self::ForcePush => format!("Force push {remote_name}"),
             Self::PublishBranch => "Publish branch".to_string(),
             Self::PublishRepository => "Publish repository".to_string(),
         }
@@ -46,6 +58,7 @@ impl NetworkAction {
             Self::Fetch => format!("Fetching {remote_name}\u{2026}"),
             Self::Pull => format!("Pulling {remote_name}\u{2026}"),
             Self::Push => format!("Pushing {remote_name}\u{2026}"),
+            Self::ForcePush => format!("Force pushing {remote_name}\u{2026}"),
             Self::PublishBranch => "Publishing branch\u{2026}".to_string(),
             Self::PublishRepository => "Publishing repository\u{2026}".to_string(),
         }
@@ -54,6 +67,23 @@ impl NetworkAction {
     #[allow(dead_code)]
     pub fn is_available(self) -> bool {
         !matches!(self, Self::PublishRepository)
+    }
+}
+
+/// GitHub Desktop's force-push availability for the current branch. The
+/// `Recommended` state (after amending or rebasing a pushed commit) is not
+/// reachable until GitSpark implements those history-rewriting operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForcePushBranchState {
+    NotAvailable,
+    Available,
+}
+
+pub fn force_push_branch_state(snapshot: &RepoSnapshot) -> ForcePushBranchState {
+    if snapshot.repo.has_upstream && snapshot.repo.ahead > 0 && snapshot.repo.behind > 0 {
+        ForcePushBranchState::Available
+    } else {
+        ForcePushBranchState::NotAvailable
     }
 }
 
@@ -200,5 +230,101 @@ impl Default for SelectionState {
             selected_stash_file: None,
             stash_diffs: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tracked_snapshot() -> RepoSnapshot {
+        let mut snapshot = RepoSnapshot::default();
+        snapshot.repo.remote_name = Some("origin".to_string());
+        snapshot.repo.current_branch = "feature".to_string();
+        snapshot.repo.head_oid = Some("abc123".to_string());
+        snapshot.repo.has_upstream = true;
+        snapshot
+    }
+
+    #[test]
+    fn unpublished_branch_offers_publish_branch() {
+        let mut snapshot = tracked_snapshot();
+        snapshot.repo.has_upstream = false;
+
+        assert!(matches!(
+            NetworkAction::from_snapshot(&snapshot),
+            NetworkAction::PublishBranch
+        ));
+    }
+
+    #[test]
+    fn tracked_branch_keeps_push_pull_and_fetch() {
+        let mut snapshot = tracked_snapshot();
+        snapshot.repo.ahead = 1;
+        assert!(matches!(
+            NetworkAction::from_snapshot(&snapshot),
+            NetworkAction::Push
+        ));
+
+        snapshot.repo.ahead = 0;
+        snapshot.repo.behind = 1;
+        assert!(matches!(
+            NetworkAction::from_snapshot(&snapshot),
+            NetworkAction::Pull
+        ));
+
+        snapshot.repo.behind = 0;
+        assert!(matches!(
+            NetworkAction::from_snapshot(&snapshot),
+            NetworkAction::Fetch
+        ));
+    }
+
+    #[test]
+    fn remote_without_a_branch_head_stays_fetch() {
+        let mut snapshot = tracked_snapshot();
+        snapshot.repo.has_upstream = false;
+        snapshot.repo.head_oid = None;
+
+        assert!(matches!(
+            NetworkAction::from_snapshot(&snapshot),
+            NetworkAction::Fetch
+        ));
+    }
+
+    #[test]
+    fn force_push_is_available_only_for_a_diverged_tracked_branch() {
+        let mut snapshot = tracked_snapshot();
+        assert_eq!(
+            force_push_branch_state(&snapshot),
+            ForcePushBranchState::NotAvailable
+        );
+
+        snapshot.repo.ahead = 1;
+        snapshot.repo.behind = 0;
+        assert_eq!(
+            force_push_branch_state(&snapshot),
+            ForcePushBranchState::NotAvailable
+        );
+
+        snapshot.repo.ahead = 0;
+        snapshot.repo.behind = 1;
+        assert_eq!(
+            force_push_branch_state(&snapshot),
+            ForcePushBranchState::NotAvailable
+        );
+
+        snapshot.repo.ahead = 1;
+        snapshot.repo.behind = 1;
+        assert_eq!(
+            force_push_branch_state(&snapshot),
+            ForcePushBranchState::Available
+        );
+
+        snapshot.repo.has_upstream = false;
+        assert_eq!(
+            force_push_branch_state(&snapshot),
+            ForcePushBranchState::NotAvailable
+        );
     }
 }

@@ -13,6 +13,11 @@ pub struct RepoSummary {
     pub has_github_remote: bool,
     pub ahead: usize,
     pub behind: usize,
+    /// Whether the current branch has a configured upstream. A branch that
+    /// exists only locally has no ahead/behind counts; GitHub Desktop calls
+    /// that state "publish branch", not "fetch".
+    #[serde(default)]
+    pub has_upstream: bool,
     pub last_fetched: Option<String>,
 }
 
@@ -172,8 +177,28 @@ pub struct RepoSnapshot {
     pub branches: Vec<BranchInfo>,
     pub history: Vec<CommitInfo>,
     pub tags: Vec<String>,
+    /// Commits on this branch that have not reached any remote yet, newest
+    /// first. The History tab and the Changes tab both need this for branches
+    /// that have never been published: `git status` reports no ahead/behind
+    /// at all until an upstream exists.
+    pub local_commit_oids: Vec<String>,
     #[allow(dead_code)]
     pub stash_count: usize,
+    /// Repository metadata gathered on the loader thread along with the rest
+    /// of the snapshot. Reading git config, the in-progress operation, the
+    /// stash file list and `.gitignore` used to run as a dozen git processes
+    /// on the UI thread every time a snapshot landed — which made a tab switch
+    /// visibly freeze.
+    pub global_identity: GitIdentity,
+    pub identity: GitIdentity,
+    pub local_identity: GitIdentity,
+    pub ignored_files_text: String,
+    pub operation: Option<GitOperationState>,
+    pub stash_files: Vec<ChangeEntry>,
+    pub remote_url: String,
+    /// Non-fatal metadata read failures, shown as the app's error message by
+    /// the snapshot adopter (the old UI-thread loaders reported them there).
+    pub meta_errors: Vec<String>,
 }
 
 #[cfg(test)]
@@ -404,6 +429,37 @@ pub struct AppSettings {
     /// the OS at startup by `ui::theme::resolve`.
     #[serde(default)]
     pub appearance: Option<String>,
+    /// Theme family: "zed" (the app's original One Dark / One Light palettes)
+    /// or "github-desktop". Orthogonal to `appearance`.
+    #[serde(default)]
+    pub theme_family: Option<String>,
+    /// How the repository switcher is presented: "tabs" (the GitSpark tab
+    /// strip) or "github-desktop" (the four-block toolbar).
+    #[serde(default)]
+    pub repository_display: Option<String>,
+    /// How toolbar dropdowns are sized: "compact" (the existing capped
+    /// panels) or "github-desktop" (full-height foldouts for repository,
+    /// worktree and branch; the network menu stays content-sized).
+    #[serde(default)]
+    pub menu_display: Option<String>,
+    /// Backdrop behind an open toolbar menu: "off" (transparent) or
+    /// "github-desktop" (the same dim used by GitHub Desktop foldouts).
+    #[serde(default)]
+    pub menu_backdrop: Option<String>,
+    /// Stored sidebar width, shared by the Tabs and GitHub Desktop layouts.
+    /// `None` means the GitHub Desktop default of 250px. The old name is kept
+    /// as an alias so widths saved by an earlier build still load.
+    #[serde(default, alias = "gd_sidebar_width")]
+    pub sidebar_width: Option<f32>,
+    /// Stored widths for GitHub Desktop's right toolbar blocks. `None` means
+    /// 230px. Values are re-constrained against the window on every render;
+    /// keeping the requested value lets a width return when the window grows.
+    #[serde(default)]
+    pub gd_worktree_width: Option<f32>,
+    #[serde(default)]
+    pub gd_branch_width: Option<f32>,
+    #[serde(default)]
+    pub gd_network_width: Option<f32>,
     /// Repositories open as tabs, in strip order.
     ///
     /// Distinct from `recent_repos`, which is a history of everything ever
@@ -436,6 +492,14 @@ impl Default for AppSettings {
             window_size: WindowSize::default(),
             default_branch: None,
             appearance: None,
+            theme_family: None,
+            repository_display: None,
+            menu_display: None,
+            menu_backdrop: None,
+            sidebar_width: None,
+            gd_worktree_width: None,
+            gd_branch_width: None,
+            gd_network_width: None,
             open_repos: Vec::new(),
             active_repo: None,
             tab_size: None,

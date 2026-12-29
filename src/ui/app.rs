@@ -13,10 +13,12 @@ use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::tag::Tag;
 use gpui_component::{Disableable, Icon, IconName, Sizable, h_flex, v_flex};
-use rfd::FileDialog;
 
 use crate::ai::AiClient;
-use crate::git::{GitClient, inferred_clone_directory_name, safe_repository_directory_name};
+use crate::git::{
+    BranchSwitchChangesMode, BranchSwitchOutcome, GitClient, inferred_clone_directory_name,
+    safe_repository_directory_name,
+};
 use crate::models::{
     AiProvider, AppSettings, BranchComparison, ChangeEntry, CommitInfo, CommitSuggestion,
     CreateRepositoryOptions, DiffEntry, GitIdentity, GitOperationKind,
@@ -37,8 +39,8 @@ use crate::ui::settings_modal::{self, SettingsField, SettingsModalState};
 use crate::ui::stash_file_list::render_stash_file_list;
 use crate::ui::theme;
 use crate::ui::ui_state::{
-    ActiveDialog, BranchSelectorMode, FilterState, MessageState, NavState, OpenRouterModelsState,
-    SettingsScope, SidebarTab, ToastState,
+    ActiveDialog, BranchSelectorMode, FilterState, MenuBackdrop, MenuDisplay, MessageState,
+    NavState, OpenRouterModelsState, RepositoryDisplay, SettingsScope, SidebarTab, ToastState,
 };
 
 mod branch_dialogs;
@@ -68,11 +70,19 @@ pub(crate) enum RepoRefreshReason {
 }
 
 pub(crate) enum AppEvent {
-    RepoLoaded(Result<RepoSnapshot, String>),
+    /// (the repository path that was requested, the result). The path makes
+    /// a load answerable only to the request it was started for, even when
+    /// several tabs were switched through while it was in flight.
+    RepoLoaded(PathBuf, Result<RepoSnapshot, String>),
     RepoRefreshed(PathBuf, Result<RepoSnapshot, String>, RepoRefreshReason),
     BranchSwitched(Result<RepoSnapshot, String>, String),
+    BranchSwitchWithChanges {
+        target_branch: String,
+        mode: BranchSwitchChangesMode,
+        outcome: BranchSwitchOutcome,
+    },
     BranchMerged(Result<RepoSnapshot, String>, String),
-    CommitCreated(Result<RepoSnapshot, String>, String),
+    CommitCreated(Result<RepoSnapshot, String>),
     CommitUndone(Result<RepoSnapshot, String>),
     NetworkActionCompleted(Result<RepoSnapshot, String>, String),
     AiCommitGenerated(Result<CommitSuggestion, String>),
@@ -234,6 +244,10 @@ pub struct GitSparkApp {
     pub tabs: Vec<crate::ui::repo_tabs::RepoTab>,
     pub active_tab: usize,
     repo_watch_generation: Arc<AtomicU64>,
+    /// Invalidates a queued repository load when the user switches tabs again
+    /// before the debounce fires; a burst of switches starts one git process,
+    /// not one per click.
+    repo_load_generation: Arc<AtomicU64>,
     watched_repo_path: Option<PathBuf>,
     /// The path of the most recently requested repository load.
     ///
@@ -260,6 +274,9 @@ pub struct GitSparkApp {
     repo_filter_cursor: usize,
     worktree_filter_focus: FocusHandle,
     worktree_filter_cursor: usize,
+    worktree_section_focus: FocusHandle,
+    pub(crate) branch_switch_error_focus: FocusHandle,
+    pub(crate) pending_branch_switch_error_focus: bool,
     /// Virtualized-diff list state. Three handles, not one: Changes, History,
     /// and the stash view can all show the SAME file path, and a shared
     /// handle would carry one view's scroll offset and measured heights
@@ -300,29 +317,48 @@ pub struct GitSparkApp {
     /// What the title-bar update indicator shows. Owned here so a background
     /// check can drive it through the normal event loop.
     pub(crate) update_state: crate::update::UpdateState,
-    /// Sends window bounds to a debounced background writer.
+    /// Sends settings to the debounced background writer.
     ///
-    /// Bounds change on essentially every frame of a resize or drag, and the
-    /// old code called `persist_settings()` inline from `render()` — a
-    /// `create_dir_all`, a TOML serialize and a blocking `fs::write` on the UI
-    /// thread, per frame. The write now happens off-thread and only once the
-    /// user stops moving the window.
-    window_size_tx: Option<mpsc::Sender<AppSettings>>,
+    /// Window bounds change on every frame of a resize, and tab switches
+    /// change the recent/open-repo lists on every click. The old code called
+    /// `persist_settings()` inline from those paths — a `create_dir_all`, a
+    /// TOML serialize and a blocking `fs::write` on the UI thread. The write
+    /// now happens off-thread and once the user stops changing things.
+    settings_tx: Option<mpsc::Sender<AppSettings>>,
     pending_summary_focus: bool,
     _automation: Option<automation::AutomationHandle>,
+    /// The in-window menu bar used on Windows/Linux. Rebuilt only when the
+    /// enabled/disabled menu state changes; macOS keeps the system menu bar.
+    pub(crate) menu_bar: Option<Entity<crate::ui::titlebar::MenuBar>>,
+    pub(crate) menu_bar_availability: Option<crate::MenuAvailability>,
+    /// Pointer x at the last GitHub Desktop resize-drag event. The drag
+    /// payload identifies the handle; applying relative deltas keeps the
+    /// gesture stable even when the layout re-clamps the width mid-drag.
+    gd_resize_last_x: Option<f32>,
+    /// A drag that overshot a width limit: `(pointer_x_at_the_limit, at_max)`.
+    /// While the pointer stays beyond that limit the handle does not move; on
+    /// the way back it resumes only when it reaches this position again.
+    gd_resize_stuck: Option<(f32, bool)>,
 }
 
-/// Debounce before writing window bounds to disk.
+/// Short debounce before starting a repository load.
 ///
-/// Long enough to coalesce a whole drag into one write, short enough that
-/// quitting right after a resize still saves it.
-const WINDOW_SIZE_WRITE_DEBOUNCE: Duration = Duration::from_millis(400);
+/// Switching tabs faster than this only queues the last repository, so a burst
+/// of clicks does not spawn a git process per click and compete with the UI.
+const REPO_LOAD_DEBOUNCE: Duration = Duration::from_millis(120);
 
-/// Spawn the thread that owns settings writes triggered by window movement.
+/// Debounce before writing settings to disk.
+///
+/// Long enough to coalesce a drag or a burst of tab switches into one write,
+/// short enough that quitting right after still saves it.
+const SETTINGS_WRITE_DEBOUNCE: Duration = Duration::from_millis(400);
+
+/// Spawn the thread that owns debounced settings writes.
 ///
 /// Coalescing matters more than latency here: a drag produces a message per
-/// frame, and only the last one is worth writing. The thread keeps the most
-/// recent value and writes once the stream goes quiet.
+/// frame and a tab switch rewrites the open/recent lists, and only the last
+/// value is worth writing. The thread keeps the most recent value and writes
+/// once the stream goes quiet.
 fn spawn_settings_writer() -> mpsc::Sender<AppSettings> {
     let (tx, rx) = mpsc::channel::<AppSettings>();
     thread::spawn(move || {
@@ -330,7 +366,7 @@ fn spawn_settings_writer() -> mpsc::Sender<AppSettings> {
             // Drain whatever else arrived while we were waiting, then wait for
             // a quiet gap before committing to disk.
             loop {
-                match rx.recv_timeout(WINDOW_SIZE_WRITE_DEBOUNCE) {
+                match rx.recv_timeout(SETTINGS_WRITE_DEBOUNCE) {
                     Ok(newer) => latest = newer,
                     Err(mpsc::RecvTimeoutError::Timeout) => break,
                     // Sender dropped: write what we have and stop.
@@ -350,7 +386,7 @@ fn spawn_settings_writer() -> mpsc::Sender<AppSettings> {
 
 impl GitSparkApp {
     pub fn new(settings: AppSettings, cx: &mut Context<Self>) -> Self {
-        let window_size_tx = Some(spawn_settings_writer());
+        let settings_tx = Some(spawn_settings_writer());
         let (tx, event_rx) = mpsc::channel();
         let event_pending = Arc::new(AtomicBool::new(false));
         let event_tx = NotifySender {
@@ -374,6 +410,7 @@ impl GitSparkApp {
             filters: FilterState::default(),
             messages: MessageState::new("Open a repository to get started.", error_message),
             repo_watch_generation: Arc::new(AtomicU64::new(0)),
+            repo_load_generation: Arc::new(AtomicU64::new(0)),
             watched_repo_path: None,
             pending_repo_load: None,
             event_tx,
@@ -390,6 +427,9 @@ impl GitSparkApp {
             repo_filter_cursor: 0,
             worktree_filter_focus: cx.focus_handle(),
             worktree_filter_cursor: 0,
+            worktree_section_focus: cx.focus_handle(),
+            branch_switch_error_focus: cx.focus_handle(),
+            pending_branch_switch_error_focus: false,
             diff_list_changes: Default::default(),
             diff_list_history: Default::default(),
             diff_list_stash: Default::default(),
@@ -423,9 +463,13 @@ impl GitSparkApp {
             render_count: 0,
             was_window_active: false,
             update_state: Default::default(),
-            window_size_tx,
+            settings_tx,
             pending_summary_focus: false,
             _automation: automation,
+            menu_bar: None,
+            menu_bar_availability: None,
+            gd_resize_last_x: None,
+            gd_resize_stuck: None,
         };
 
         // Register zoom actions at the window level so they work regardless of focus

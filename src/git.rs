@@ -40,6 +40,42 @@ impl StashEntry {
     }
 }
 
+/// How a branch switch should treat the current working-tree changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchSwitchChangesMode {
+    Leave,
+    Bring,
+}
+
+/// Outcome of a branch switch started from the uncommitted-changes dialog.
+///
+/// A plain `Result` is not enough here: the caller must know whether the
+/// branch actually changed so that it can either keep the dialog open for a
+/// retry or close it and show the error in the main window.
+pub enum BranchSwitchOutcome {
+    Switched {
+        snapshot: Option<RepoSnapshot>,
+        warning: Option<String>,
+    },
+    NotSwitched {
+        error: String,
+        /// True when the working tree is no longer the original one because
+        /// the changes ended up in a stash that could not be restored.
+        changes_stashed: bool,
+        snapshot: Option<RepoSnapshot>,
+    },
+}
+
+/// Whether a failed checkout was refused because local changes would be
+/// overwritten. Keep this shared with the UI: it decides whether the
+/// uncommitted-changes dialog should be offered after a plain switch.
+pub fn branch_switch_needs_stash(error: &str) -> bool {
+    let normalized = error.to_lowercase();
+    normalized.contains("would be overwritten by checkout")
+        || normalized.contains("would be overwritten by merge")
+        || normalized.contains("please commit your changes or stash them")
+}
+
 impl GitClient {
     pub fn new() -> Self {
         Self
@@ -398,6 +434,33 @@ impl GitClient {
             )
             .with_context(|| format!("failed to publish branch to '{remote_name}'"))?;
         }
+
+        self.snapshot(&repo_path)
+    }
+
+    /// Rewrite the upstream branch with the local branch, using Git's
+    /// force-with-lease protection so a stale remote-tracking ref is rejected
+    /// instead of silently overwriting unseen remote commits.
+    pub fn force_push_origin(&self, repo_path: &Path) -> Result<RepoSnapshot> {
+        let repo_path = self.resolve_repo_root(repo_path)?;
+        let remote_name = self
+            .read_primary_remote(&repo_path)?
+            .ok_or_else(|| anyhow!("no remote configured for this repository"))?;
+
+        if !self.has_upstream(&repo_path) {
+            bail!("cannot force push a branch without an upstream");
+        }
+
+        self.run_git(
+            &repo_path,
+            &[
+                "push",
+                "--force-with-lease",
+                "--follow-tags",
+                &remote_name,
+            ],
+        )
+        .with_context(|| format!("failed to force push to '{remote_name}'"))?;
 
         self.snapshot(&repo_path)
     }
@@ -870,6 +933,146 @@ impl GitClient {
             bail!("branch name cannot be empty");
         }
 
+        self.switch_branch_only(&repo_path, branch_name)?;
+        self.snapshot(&repo_path)
+    }
+
+    /// Switch branches and either leave the changes stashed on the source
+    /// branch or carry them across with the branch switch.
+    pub fn switch_branch_with_changes(
+        &self,
+        repo_path: &Path,
+        branch_name: &str,
+        mode: BranchSwitchChangesMode,
+    ) -> BranchSwitchOutcome {
+        match self.try_switch_branch_with_changes(repo_path, branch_name, mode) {
+            Ok(outcome) => outcome,
+            Err(error) => BranchSwitchOutcome::NotSwitched {
+                error: format!("{error:#}"),
+                changes_stashed: false,
+                snapshot: None,
+            },
+        }
+    }
+
+    fn try_switch_branch_with_changes(
+        &self,
+        repo_path: &Path,
+        branch_name: &str,
+        mode: BranchSwitchChangesMode,
+    ) -> Result<BranchSwitchOutcome> {
+        let repo_path = self.resolve_repo_root(repo_path)?;
+        let branch_name = branch_name.trim();
+        if branch_name.is_empty() {
+            bail!("branch name cannot be empty");
+        }
+
+        match mode {
+            BranchSwitchChangesMode::Leave => {
+                let snapshot_after_stash = match self.stash_all(&repo_path) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        let changes_stashed = self.changes_are_stashed(&repo_path);
+                        let snapshot = if changes_stashed {
+                            self.snapshot(&repo_path).ok()
+                        } else {
+                            None
+                        };
+                        return Ok(BranchSwitchOutcome::NotSwitched {
+                            error: format!("{error:#}"),
+                            changes_stashed,
+                            snapshot,
+                        });
+                    }
+                };
+                let changes_stashed = snapshot_after_stash.stash_count > 0;
+
+                match self.switch_branch_only(&repo_path, branch_name) {
+                    Ok(()) => Ok(self.branch_switched_outcome(&repo_path, None)),
+                    Err(error) => Ok(BranchSwitchOutcome::NotSwitched {
+                        error: format!("{error:#}"),
+                        changes_stashed,
+                        snapshot: if changes_stashed {
+                            Some(snapshot_after_stash)
+                        } else {
+                            None
+                        },
+                    }),
+                }
+            }
+            BranchSwitchChangesMode::Bring => {
+                let original_error = match self.switch_branch_only(&repo_path, branch_name) {
+                    Ok(()) => return Ok(self.branch_switched_outcome(&repo_path, None)),
+                    Err(error) => error,
+                };
+                let original_error = format!("{original_error:#}");
+                if !branch_switch_needs_stash(&original_error) {
+                    return Ok(BranchSwitchOutcome::NotSwitched {
+                        error: original_error,
+                        changes_stashed: false,
+                        snapshot: None,
+                    });
+                }
+
+                // Only create a stash after the specific "local changes would
+                // be overwritten" failure. This is the same sequence GitHub
+                // Desktop uses, and it avoids touching the stash for failures
+                // that stash-and-pop could not fix (missing branch, branch
+                // checked out in another worktree, and so on).
+                let stash_sha = match self.create_switch_stash(&repo_path, branch_name) {
+                    Ok(Some(sha)) => sha,
+                    Ok(None) => {
+                        return Ok(BranchSwitchOutcome::NotSwitched {
+                            error: original_error,
+                            changes_stashed: false,
+                            snapshot: None,
+                        });
+                    }
+                    Err(_stash_error) => {
+                        return Ok(BranchSwitchOutcome::NotSwitched {
+                            error: original_error,
+                            changes_stashed: false,
+                            snapshot: None,
+                        });
+                    }
+                };
+
+                Ok(self.complete_bring_after_stash(&repo_path, branch_name, &stash_sha))
+            }
+        }
+    }
+
+    /// Finish a Bring operation after the transient stash has been created.
+    ///
+    /// GitHub Desktop does not restore the stash if this second checkout
+    /// fails: the checkout error is reported and the stash stays in the
+    /// repository, associated with the target branch.
+    fn complete_bring_after_stash(
+        &self,
+        repo_path: &Path,
+        branch_name: &str,
+        stash_sha: &str,
+    ) -> BranchSwitchOutcome {
+        if let Err(error) = self.switch_branch_only(repo_path, branch_name) {
+            return BranchSwitchOutcome::NotSwitched {
+                error: format!("{error:#}"),
+                changes_stashed: true,
+                snapshot: self.snapshot(repo_path).ok(),
+            };
+        }
+
+        match self.restore_switch_stash(repo_path, stash_sha) {
+            Ok(()) => self.branch_switched_outcome(repo_path, None),
+            Err(error) => self.branch_switched_outcome(
+                repo_path,
+                Some(format!(
+                    "Your changes could not be restored after switching to '{branch_name}' and remain in the stash: {error:#}"
+                )),
+            ),
+        }
+    }
+
+    fn switch_branch_only(&self, repo_path: &Path, branch_name: &str) -> Result<()> {
         if self.local_branch_exists(&repo_path, branch_name)? {
             self.run_git(&repo_path, &["switch", branch_name])
                 .with_context(|| format!("failed to switch to branch '{branch_name}'"))?;
@@ -890,7 +1093,31 @@ impl GitClient {
                 .with_context(|| format!("failed to switch to branch '{branch_name}'"))?;
         }
 
-        self.snapshot(&repo_path)
+        Ok(())
+    }
+
+    fn branch_switched_outcome(
+        &self,
+        repo_path: &Path,
+        warning: Option<String>,
+    ) -> BranchSwitchOutcome {
+        match self.snapshot(repo_path) {
+            Ok(snapshot) => BranchSwitchOutcome::Switched {
+                snapshot: Some(snapshot),
+                warning,
+            },
+            Err(error) => {
+                let refresh_error =
+                    format!("The repository could not be refreshed after the switch: {error:#}");
+                BranchSwitchOutcome::Switched {
+                    snapshot: None,
+                    warning: Some(match warning {
+                        Some(warning) => format!("{warning} {refresh_error}"),
+                        None => refresh_error,
+                    }),
+                }
+            }
+        }
     }
 
     pub fn revert_commit(&self, repo_path: &Path, oid: &str) -> Result<RepoSnapshot> {
@@ -1650,17 +1877,53 @@ impl GitClient {
         let tags = self.list_tags(repo_path).unwrap_or_default();
         let stash_count = self.stash_count(repo_path).unwrap_or(0);
         let remote_name = self.read_primary_remote(repo_path).unwrap_or(None);
-        let has_github_remote = remote_name
+        let remote_url = remote_name
             .as_deref()
-            .and_then(|remote| {
-                self.run_git_remote_url(repo_path, remote)
-                    .ok()
-                    .and_then(|url| normalize_github_remote_url(url.trim()))
-            })
-            .is_some();
+            .and_then(|remote| self.run_git_remote_url(repo_path, remote).ok())
+            .map(|url| url.trim().to_string())
+            .unwrap_or_default();
+        let has_github_remote = normalize_github_remote_url(&remote_url).is_some();
+        let has_named_branch = !matches!(
+            status.current_branch.as_str(),
+            "" | "HEAD" | "detached HEAD"
+        );
+        let has_upstream = has_named_branch && self.has_upstream(repo_path);
+        let local_commit_oids = if has_named_branch && remote_name.is_some() {
+            self.local_commit_oids(repo_path, has_upstream)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let last_fetched = self.read_last_fetched(repo_path);
         // Listed here, on the worker thread, so the UI never blocks for it.
         let worktrees = self.list_worktrees(repo_path).unwrap_or_default();
+
+        // These reads used to run on the UI thread in `adopt_snapshot`: a
+        // dozen `git config` processes plus the operation/stash probes every
+        // time a snapshot landed, which made switching tabs visibly freeze.
+        let mut meta_errors = Vec::new();
+        let global_identity = self.read_global_identity().unwrap_or_else(|err| {
+            meta_errors.push(format!("Could not load global Git config: {err:#}"));
+            GitIdentity::default()
+        });
+        let identity = self.read_identity(repo_path).unwrap_or_else(|err| {
+            meta_errors.push(format!("Could not load git config: {err:#}"));
+            GitIdentity::default()
+        });
+        let local_identity = self.read_local_identity(repo_path).unwrap_or_else(|err| {
+            meta_errors.push(format!("Could not load local Git config: {err:#}"));
+            GitIdentity::default()
+        });
+        let ignored_files_text = self.read_gitignore(repo_path).unwrap_or_else(|err| {
+            meta_errors.push(format!("Could not load ignored files: {err:#}"));
+            String::new()
+        });
+        let operation = self.operation_state(repo_path).unwrap_or(None);
+        let stash_files = if stash_count > 0 {
+            self.latest_stash_files(repo_path).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         Ok(RepoSnapshot {
             worktrees,
@@ -1673,6 +1936,7 @@ impl GitClient {
                 has_github_remote,
                 ahead: status.ahead,
                 behind: status.behind,
+                has_upstream,
                 last_fetched,
             },
             changes: status.changes,
@@ -1680,7 +1944,16 @@ impl GitClient {
             branches,
             history,
             tags,
+            local_commit_oids,
             stash_count,
+            global_identity,
+            identity,
+            local_identity,
+            ignored_files_text,
+            operation,
+            stash_files,
+            remote_url,
+            meta_errors,
         })
     }
 
@@ -1792,6 +2065,64 @@ impl GitClient {
             .with_context(|| format!("no GitSpark stash found for branch '{branch_name}'"))
     }
 
+    /// True when the working-tree changes were moved into a stash. Used when
+    /// `stash_all` fails part-way through: the operations after the stash can
+    /// fail while the tree is already clean, and the dialog must not be
+    /// reopened as if nothing had happened.
+    fn changes_are_stashed(&self, repo_path: &Path) -> bool {
+        let has_stash = self
+            .stash_count(repo_path)
+            .map(|count| count > 0)
+            .unwrap_or(false);
+        let clean_worktree = self
+            .read_status(repo_path)
+            .map(|status| status.changes.is_empty())
+            .unwrap_or(false);
+        has_stash && clean_worktree
+    }
+
+    /// Create a temporary stash for a "bring my changes" switch without
+    /// replacing an existing GitSpark stash. Like GitHub Desktop, associate
+    /// it with the target branch so it remains visible there if the changes
+    /// cannot be restored after the switch.
+    fn create_switch_stash(&self, repo_path: &Path, target_branch: &str) -> Result<Option<String>> {
+        let branch_name = target_branch.trim();
+        let before = self.stash_tip_sha(repo_path)?;
+        let message = format!("{GITSPARK_STASH_MESSAGE_PREFIX}{branch_name}");
+        self.run_git(repo_path, &["stash", "push", "-u", "-m", message.as_str()])
+            .context("failed to stash changes")?;
+        let after = self.stash_tip_sha(repo_path)?;
+
+        Ok(match (before, after) {
+            (_, None) => None,
+            (Some(before), Some(after)) if before == after => None,
+            (_, Some(after)) => Some(after),
+        })
+    }
+
+    fn stash_tip_sha(&self, repo_path: &Path) -> Result<Option<String>> {
+        Ok(self
+            .list_stashes(repo_path)?
+            .into_iter()
+            .next()
+            .map(|stash| stash.sha))
+    }
+
+    /// Pop a specific stash by SHA rather than by the current branch's
+    /// GitSpark message. Conflict handling follows GitHub Desktop: a failed
+    /// pop is surfaced to the caller, and the stash remains available on the
+    /// target branch for the user to resolve.
+    fn restore_switch_stash(&self, repo_path: &Path, sha: &str) -> Result<()> {
+        let stash = self
+            .list_stashes(repo_path)?
+            .into_iter()
+            .find(|stash| stash.sha == sha)
+            .with_context(|| format!("temporary stash '{sha}' is no longer available"))?;
+        self.run_git(repo_path, &["stash", "pop", stash.ref_name.as_str()])
+            .map(|_| ())
+            .with_context(|| format!("failed to restore changes from stash '{}'", stash.ref_name))
+    }
+
     fn current_stash_branch_name(&self, repo_path: &Path) -> Result<String> {
         let branch_name = self.read_status(repo_path)?.current_branch;
         Ok(if branch_name.trim().is_empty() {
@@ -1875,6 +2206,34 @@ impl GitClient {
         )
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)
+    }
+
+    /// The commits on the current branch that are not on a remote yet.
+    ///
+    /// With an upstream this is its own `upstream..HEAD`. For a branch that
+    /// has never been published GitHub Desktop uses
+    /// `HEAD --not --remotes`, because there is no upstream range to ask for;
+    /// that is what makes the newest commit show its outgoing arrow before
+    /// the first push.
+    fn local_commit_oids(&self, repo_path: &Path, has_upstream: bool) -> Result<Vec<String>> {
+        let output = if has_upstream {
+            self.run_git(
+                repo_path,
+                &["rev-list", "--max-count=100", "@{upstream}..HEAD"],
+            )?
+        } else {
+            self.run_git(
+                repo_path,
+                &["rev-list", "--max-count=100", "HEAD", "--not", "--remotes"],
+            )?
+        };
+
+        Ok(output
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(ToOwned::to_owned)
+            .collect())
     }
 
     /// A remote's fetch URL, preferring gix and falling back to the binary.
@@ -3167,10 +3526,10 @@ mod tests {
     use crate::models::{CreateRepositoryOptions, GitIdentity};
 
     use super::{
-        GITSPARK_STASH_MESSAGE_PREFIX, GitClient, UNTRACKED_DIFF_MAX_LINES, encode_github_path,
-        fill_missing_author_identity, inferred_clone_directory_name, normalize_github_remote_url,
-        parse_author_ident, parse_ref_tags, parse_worktree_list, safe_repository_directory_name,
-        split_combined_diff,
+        BranchSwitchChangesMode, BranchSwitchOutcome, GITSPARK_STASH_MESSAGE_PREFIX, GitClient,
+        UNTRACKED_DIFF_MAX_LINES, encode_github_path, fill_missing_author_identity,
+        inferred_clone_directory_name, normalize_github_remote_url, parse_author_ident,
+        parse_ref_tags, parse_worktree_list, safe_repository_directory_name, split_combined_diff,
     };
 
     #[test]
@@ -3628,6 +3987,378 @@ mod tests {
     }
 
     #[test]
+    fn bring_changes_carries_tracked_and_untracked_changes_across_branches() {
+        let repo = setup_switch_repo("bring-carries");
+        fs::write(
+            repo.join("README.md"),
+            "MAIN LOCAL\ntwo\nthree\nfour\nfive\n",
+        )
+        .unwrap();
+        fs::write(repo.join("notes.txt"), "untracked local\n").unwrap();
+
+        let outcome = GitClient::new().switch_branch_with_changes(
+            &repo,
+            "feature",
+            BranchSwitchChangesMode::Bring,
+        );
+        let snapshot = match outcome {
+            BranchSwitchOutcome::Switched {
+                snapshot: Some(snapshot),
+                warning,
+            } => {
+                assert!(warning.is_none(), "unexpected warning: {warning:?}");
+                snapshot
+            }
+            BranchSwitchOutcome::Switched { warning, .. } => {
+                panic!("switch succeeded without a snapshot: {warning:?}")
+            }
+            BranchSwitchOutcome::NotSwitched { error, .. } => {
+                panic!("switch failed: {error}")
+            }
+        };
+
+        assert_eq!(snapshot.repo.current_branch, "feature");
+        assert_eq!(
+            fs::read_to_string(repo.join("README.md")).unwrap(),
+            "MAIN LOCAL\ntwo\nthree\nfour\nFEATURE\n"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("notes.txt")).unwrap(),
+            "untracked local\n"
+        );
+        assert_eq!(run_git(&repo, &["stash", "list"]).trim(), "");
+        assert_eq!(snapshot.stash_count, 0);
+
+        let _ = fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn bring_changes_keeps_an_existing_gitspark_stash() {
+        let repo = setup_switch_repo("bring-keeps-stash");
+        let git = GitClient::new();
+        fs::write(
+            repo.join("README.md"),
+            "FIRST STASH\ntwo\nthree\nfour\nfive\n",
+        )
+        .unwrap();
+        git.stash_all(&repo).unwrap();
+        fs::write(
+            repo.join("README.md"),
+            "MAIN LOCAL\ntwo\nthree\nfour\nfive\n",
+        )
+        .unwrap();
+
+        let outcome =
+            git.switch_branch_with_changes(&repo, "feature", BranchSwitchChangesMode::Bring);
+        let snapshot = match outcome {
+            BranchSwitchOutcome::Switched {
+                snapshot: Some(snapshot),
+                warning,
+            } => {
+                assert!(warning.is_none(), "unexpected warning: {warning:?}");
+                snapshot
+            }
+            BranchSwitchOutcome::Switched { warning, .. } => {
+                panic!("switch succeeded without a snapshot: {warning:?}")
+            }
+            BranchSwitchOutcome::NotSwitched { error, .. } => {
+                panic!("switch failed: {error}")
+            }
+        };
+
+        assert_eq!(snapshot.repo.current_branch, "feature");
+        assert_eq!(
+            fs::read_to_string(repo.join("README.md")).unwrap(),
+            "MAIN LOCAL\ntwo\nthree\nfour\nFEATURE\n"
+        );
+        assert_eq!(run_git(&repo, &["stash", "list"]).lines().count(), 1);
+        assert_eq!(
+            run_git(&repo, &["show", "stash@{0}:README.md"]),
+            "FIRST STASH\ntwo\nthree\nfour\nfive\n"
+        );
+
+        let _ = fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn bring_changes_keeps_stash_when_restore_conflicts() {
+        let repo = setup_switch_repo("bring-restore-conflict");
+        fs::write(
+            repo.join("README.md"),
+            "one\ntwo\nthree\nfour\nMAIN LOCAL\n",
+        )
+        .unwrap();
+
+        let outcome = GitClient::new().switch_branch_with_changes(
+            &repo,
+            "feature",
+            BranchSwitchChangesMode::Bring,
+        );
+        match outcome {
+            BranchSwitchOutcome::Switched {
+                snapshot: Some(snapshot),
+                warning: Some(warning),
+            } => {
+                assert_eq!(snapshot.repo.current_branch, "feature");
+                assert!(
+                    warning.contains("remain in the stash"),
+                    "unexpected warning: {warning}"
+                );
+                assert_eq!(snapshot.stash_count, 1);
+            }
+            BranchSwitchOutcome::Switched { warning, .. } => {
+                panic!("expected a restore warning, got: {warning:?}")
+            }
+            BranchSwitchOutcome::NotSwitched { error, .. } => {
+                panic!("switch failed: {error}")
+            }
+        }
+
+        assert_eq!(run_git(&repo, &["stash", "list"]).lines().count(), 1);
+        assert!(
+            fs::read_to_string(repo.join("README.md"))
+                .unwrap()
+                .contains("<<<<<<<"),
+            "a failed stash pop should leave conflict markers for the user"
+        );
+
+        let _ = fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn bring_changes_leaves_conflict_for_modified_file_missing_from_target_branch() {
+        let repo = setup_switch_repo("bring-source-only-file");
+        run_git(&repo, &["switch", "feature"]);
+        fs::write(
+            repo.join("publish-branch-change.txt"),
+            "Text for the publish-branch scenario.\n",
+        )
+        .unwrap();
+        run_git(&repo, &["add", "publish-branch-change.txt"]);
+        run_git(&repo, &["commit", "-m", "add publish branch fixture file"]);
+        fs::write(
+            repo.join("publish-branch-change.txt"),
+            "Text for the publish-branch scenario.\nManual test string.\n",
+        )
+        .unwrap();
+
+        let outcome = GitClient::new().switch_branch_with_changes(
+            &repo,
+            "main",
+            BranchSwitchChangesMode::Bring,
+        );
+        let snapshot = match outcome {
+            BranchSwitchOutcome::Switched {
+                snapshot: Some(snapshot),
+                warning: Some(warning),
+            } => {
+                assert!(
+                    warning.contains("remain in the stash"),
+                    "unexpected warning: {warning}"
+                );
+                snapshot
+            }
+            BranchSwitchOutcome::Switched { warning, .. } => {
+                panic!("expected a restore warning, got: {warning:?}")
+            }
+            BranchSwitchOutcome::NotSwitched { error, .. } => {
+                panic!("switch failed: {error}")
+            }
+        };
+
+        assert_eq!(snapshot.repo.current_branch, "main");
+        assert_eq!(
+            fs::read_to_string(repo.join("publish-branch-change.txt")).unwrap(),
+            "Text for the publish-branch scenario.\nManual test string.\n"
+        );
+        let status = run_git(&repo, &["status", "--short"]);
+        assert!(
+            status.contains("DU publish-branch-change.txt"),
+            "the missing file should remain an unresolved delete/modify conflict: {status}"
+        );
+        let stashes = run_git(&repo, &["stash", "list", "--format=%s"]);
+        assert_eq!(stashes.lines().count(), 1);
+        assert!(stashes.contains("GitSpark stash for main"), "{stashes}");
+        assert_eq!(snapshot.stash_count, 1);
+
+        let _ = fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn bring_changes_keeps_conflict_when_missing_file_conflict_is_mixed() {
+        let repo = setup_switch_repo("bring-mixed-conflict");
+        run_git(&repo, &["switch", "feature"]);
+        fs::write(repo.join("publish-branch-change.txt"), "publish\n").unwrap();
+        run_git(&repo, &["add", "publish-branch-change.txt"]);
+        run_git(&repo, &["commit", "-m", "add publish branch fixture file"]);
+        fs::write(
+            repo.join("README.md"),
+            "one\ntwo\nthree\nfour\nLOCAL FEATURE\n",
+        )
+        .unwrap();
+        fs::write(repo.join("publish-branch-change.txt"), "publish\nlocal\n").unwrap();
+
+        let outcome = GitClient::new().switch_branch_with_changes(
+            &repo,
+            "main",
+            BranchSwitchChangesMode::Bring,
+        );
+        match outcome {
+            BranchSwitchOutcome::Switched {
+                snapshot: Some(snapshot),
+                warning: Some(warning),
+            } => {
+                assert_eq!(snapshot.repo.current_branch, "main");
+                assert_eq!(snapshot.stash_count, 1);
+                assert!(
+                    warning.contains("remain in the stash"),
+                    "unexpected warning: {warning}"
+                );
+            }
+            BranchSwitchOutcome::Switched { warning, .. } => {
+                panic!("expected a restore warning, got: {warning:?}")
+            }
+            BranchSwitchOutcome::NotSwitched { error, .. } => {
+                panic!("switch failed: {error}")
+            }
+        }
+
+        let status = run_git(&repo, &["status", "--short"]);
+        assert!(status.contains("UU README.md"), "{status}");
+        assert!(status.contains("DU publish-branch-change.txt"), "{status}");
+        assert_eq!(run_git(&repo, &["stash", "list"]).lines().count(), 1);
+
+        let _ = fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn bring_changes_keeps_stash_when_the_second_checkout_fails() {
+        let repo = setup_switch_repo("stash-after-failed-switch");
+        fs::write(
+            repo.join("README.md"),
+            "MAIN LOCAL\ntwo\nthree\nfour\nfive\n",
+        )
+        .unwrap();
+        let git = GitClient::new();
+        let stash_sha = git
+            .create_switch_stash(&repo, "feature")
+            .unwrap()
+            .expect("stash should be created for local changes");
+        let worktree = add_worktree_for_branch(&repo, "feature", "second-bring-failure");
+
+        let outcome = git.complete_bring_after_stash(&repo, "feature", &stash_sha);
+        match outcome {
+            BranchSwitchOutcome::NotSwitched {
+                error,
+                changes_stashed,
+                snapshot,
+            } => {
+                assert!(changes_stashed);
+                assert!(!error.is_empty());
+                assert_eq!(snapshot.expect("snapshot").repo.current_branch, "main");
+            }
+            BranchSwitchOutcome::Switched { .. } => {
+                panic!("switching to a branch checked out in another worktree must fail")
+            }
+        }
+
+        assert_eq!(run_git(&repo, &["branch", "--show-current"]).trim(), "main");
+        assert_eq!(
+            fs::read_to_string(repo.join("README.md")).unwrap(),
+            "one\ntwo\nthree\nfour\nfive\n"
+        );
+        let stashes = run_git(&repo, &["stash", "list", "--format=%s"]);
+        assert_eq!(stashes.lines().count(), 1);
+        assert!(stashes.contains("GitSpark stash for feature"), "{stashes}");
+        assert_eq!(run_git(&repo, &["status", "--short"]).trim(), "");
+
+        remove_worktree(&repo, &worktree);
+        let _ = fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn bring_changes_does_not_stash_for_an_unrelated_failed_checkout() {
+        let repo = setup_switch_repo("bring-unrelated-failure");
+        fs::write(
+            repo.join("README.md"),
+            "MAIN LOCAL\ntwo\nthree\nfour\nfive\n",
+        )
+        .unwrap();
+        let worktree = add_worktree_for_branch(&repo, "feature", "bring-unrelated");
+
+        let outcome = GitClient::new().switch_branch_with_changes(
+            &repo,
+            "feature",
+            BranchSwitchChangesMode::Bring,
+        );
+        match outcome {
+            BranchSwitchOutcome::NotSwitched {
+                error,
+                changes_stashed,
+                snapshot,
+            } => {
+                assert!(!changes_stashed);
+                assert!(snapshot.is_none());
+                assert!(!error.is_empty());
+            }
+            BranchSwitchOutcome::Switched { .. } => {
+                panic!("switching to a branch checked out in another worktree must fail")
+            }
+        }
+
+        assert_eq!(run_git(&repo, &["branch", "--show-current"]).trim(), "main");
+        assert_eq!(
+            fs::read_to_string(repo.join("README.md")).unwrap(),
+            "MAIN LOCAL\ntwo\nthree\nfour\nfive\n"
+        );
+        assert_eq!(run_git(&repo, &["stash", "list"]).trim(), "");
+
+        remove_worktree(&repo, &worktree);
+        let _ = fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn leave_changes_stashes_them_on_the_source_branch_and_switches() {
+        let repo = setup_switch_repo("leave-stashes");
+        fs::write(
+            repo.join("README.md"),
+            "MAIN LOCAL\ntwo\nthree\nfour\nfive\n",
+        )
+        .unwrap();
+
+        let outcome = GitClient::new().switch_branch_with_changes(
+            &repo,
+            "feature",
+            BranchSwitchChangesMode::Leave,
+        );
+        match outcome {
+            BranchSwitchOutcome::Switched {
+                snapshot: Some(snapshot),
+                warning,
+            } => {
+                assert!(warning.is_none(), "unexpected warning: {warning:?}");
+                assert_eq!(snapshot.repo.current_branch, "feature");
+            }
+            BranchSwitchOutcome::Switched { warning, .. } => {
+                panic!("switch succeeded without a snapshot: {warning:?}")
+            }
+            BranchSwitchOutcome::NotSwitched { error, .. } => {
+                panic!("switch failed: {error}")
+            }
+        }
+
+        assert_eq!(
+            fs::read_to_string(repo.join("README.md")).unwrap(),
+            "one\ntwo\nthree\nfour\nFEATURE\n"
+        );
+        let stashes = run_git(&repo, &["stash", "list", "--format=%s"]);
+        assert_eq!(stashes.lines().count(), 1);
+        assert!(stashes.contains("GitSpark stash for main"), "{stashes}");
+
+        let _ = fs::remove_dir_all(repo);
+    }
+
+    #[test]
     fn latest_stash_diff_shows_real_content_for_tracked_and_untracked_files() {
         let repo = temp_repo("stash-diff");
         fs::write(repo.join("README.md"), "one\ntwo\nthree\n").unwrap();
@@ -3957,9 +4688,74 @@ mod tests {
             "lost git's own reason, which is the actual point: {full_message}"
         );
 
+        // Once the remote-tracking ref is current, the explicit force-push
+        // operation succeeds with --force-with-lease and rewrites the upstream.
+        run_git(&repo, &["fetch", "origin"]);
+        let local_oid = run_git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        GitClient::new()
+            .force_push_origin(&repo)
+            .expect("force push with lease should succeed after fetching");
+        let remote_oid = run_git(&remote, &["rev-parse", "refs/heads/main"])
+            .trim()
+            .to_string();
+        assert_eq!(remote_oid, local_oid);
+
         let _ = fs::remove_dir_all(repo);
         let _ = fs::remove_dir_all(remote);
         let _ = fs::remove_dir_all(other);
+    }
+
+    #[test]
+    fn snapshot_marks_unpublished_commits_without_an_upstream() {
+        let remote = temp_repo("publish-branch-remote");
+        run_git(&remote, &["init", "--bare", "-b", "main"]);
+
+        let repo = temp_repo("publish-branch-repo");
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        run_git(&repo, &["init", "-b", "main"]);
+        run_git(&repo, &["config", "user.name", "GitSpark Test"]);
+        run_git(&repo, &["config", "user.email", "test@gitspark.local"]);
+        run_git(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        run_git(&repo, &["add", "--all"]);
+        run_git(&repo, &["commit", "-m", "initial"]);
+        run_git(&repo, &["push", "--set-upstream", "origin", "main"]);
+
+        run_git(&repo, &["switch", "-c", "feature"]);
+        fs::write(repo.join("b.txt"), "two\n").unwrap();
+        run_git(&repo, &["add", "--all"]);
+        run_git(&repo, &["commit", "-m", "unpublished feature commit"]);
+        let feature_oid = run_git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+
+        let client = GitClient::new();
+        let snapshot = client.open_repo(&repo).unwrap();
+        assert!(!snapshot.repo.has_upstream);
+        // git status has no ahead/behind line without an upstream; the
+        // explicit local-commit list is what History and the Undo block use.
+        assert_eq!(snapshot.repo.ahead, 0);
+        assert_eq!(snapshot.local_commit_oids, vec![feature_oid.clone()]);
+        assert_eq!(
+            snapshot.history.first().map(|commit| commit.oid.as_str()),
+            Some(feature_oid.as_str())
+        );
+
+        let published = client.push_origin(&repo).unwrap();
+        assert!(published.repo.has_upstream);
+        assert!(published.local_commit_oids.is_empty());
+
+        fs::write(repo.join("c.txt"), "three\n").unwrap();
+        run_git(&repo, &["add", "--all"]);
+        run_git(&repo, &["commit", "-m", "commit ahead of upstream"]);
+        let second_oid = run_git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let ahead = client.open_repo(&repo).unwrap();
+        assert!(ahead.repo.has_upstream);
+        assert_eq!(ahead.repo.ahead, 1);
+        assert_eq!(ahead.local_commit_oids, vec![second_oid]);
+
+        let _ = fs::remove_dir_all(repo);
+        let _ = fs::remove_dir_all(remote);
     }
 
     #[test]
@@ -4276,6 +5072,53 @@ mod tests {
         let path = std::env::temp_dir().join(format!("gitspark-{name}-{unique}"));
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    fn temp_ui_test_repo(name: &str) -> std::path::PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("GitSpark-UI-test-{name}-{unique}"));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn setup_switch_repo(name: &str) -> std::path::PathBuf {
+        let repo = temp_ui_test_repo(name);
+        fs::write(repo.join("README.md"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+        run_git(&repo, &["init", "-b", "main"]);
+        run_git(&repo, &["config", "user.name", "GitSpark Test"]);
+        run_git(&repo, &["config", "user.email", "test@gitspark.local"]);
+        run_git(&repo, &["config", "core.autocrlf", "false"]);
+        run_git(&repo, &["add", "--all"]);
+        run_git(&repo, &["commit", "-m", "initial"]);
+        run_git(&repo, &["switch", "-c", "feature"]);
+        fs::write(repo.join("README.md"), "one\ntwo\nthree\nfour\nFEATURE\n").unwrap();
+        run_git(&repo, &["commit", "-am", "feature change"]);
+        run_git(&repo, &["switch", "main"]);
+        repo
+    }
+
+    fn add_worktree_for_branch(repo: &Path, branch: &str, name: &str) -> std::path::PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let worktree =
+            std::env::temp_dir().join(format!("GitSpark-UI-test-worktree-{name}-{unique}"));
+        run_git(
+            repo,
+            &["worktree", "add", worktree.to_str().unwrap(), branch],
+        );
+        worktree
+    }
+
+    fn remove_worktree(repo: &Path, worktree: &Path) {
+        run_git(
+            repo,
+            &["worktree", "remove", "--force", worktree.to_str().unwrap()],
+        );
     }
 
     fn setup_conflict_repo(repo: &Path) {

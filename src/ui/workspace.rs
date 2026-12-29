@@ -1793,10 +1793,8 @@ pub fn render_workspace(
     };
 
     let mut workspace = v_flex()
-        .w_full()
         .flex_1()
         .min_h_0()
-        .items_start()
         .bg(theme::bg())
         .relative()
         .child(render_diff_header(

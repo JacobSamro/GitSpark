@@ -1,10 +1,11 @@
-//! Zed One Dark (deepened) / One Light design tokens (see `design.md`).
+//! Design tokens: Zed One Dark (deepened) / One Light by default, with a
+//! GitHub Desktop palette family (see `design.md` §13.1).
 //!
 //! This is the single place raw colors live. Every token is a `fn`, never a
-//! `const`, so the appearance switch is a token swap and never a component
-//! fork (design.md §13). A `rgb(0x…)` literal outside this file is a bug —
-//! it will not follow the light arm, and that is exactly how a light mode
-//! ends up half-applied.
+//! `const`, so the appearance and family switches are token swaps and never a
+//! component fork (design.md §13). A `rgb(0x…)` literal outside this file is a
+//! bug — it will not follow the light arm or the selected family, and that is
+//! exactly how a mode ends up half-applied.
 //!
 //! Layout tokens come in three groups — [`SPACE_1`]..[`SPACE_8`] for spacing,
 //! the `CORNER_RADIUS*` family for radii, and the frame dimensions further
@@ -82,8 +83,46 @@ impl Appearance {
     }
 }
 
+/// Which palette family the appearance is painted from.
+///
+/// `Zed` is the app's own One Dark / One Light palette. `GitHubDesktop`
+/// mirrors GitHub Desktop's `_variables.scss` (light) and
+/// `themes/_dark.scss` (dark). The family is orthogonal to [`Appearance`]:
+/// there is a light and a dark arm in both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ThemeFamily {
+    #[default]
+    Zed,
+    GitHubDesktop,
+}
+
+impl ThemeFamily {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThemeFamily::Zed => "zed",
+            ThemeFamily::GitHubDesktop => "github-desktop",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Self {
+        match value {
+            "github-desktop" => ThemeFamily::GitHubDesktop,
+            _ => ThemeFamily::Zed,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeFamily::Zed => "Zed One",
+            ThemeFamily::GitHubDesktop => "GitHub Desktop",
+        }
+    }
+}
+
 // 0 = system, 1 = light, 2 = dark.
 static PREF: AtomicU8 = AtomicU8::new(0);
+// 0 = Zed, 1 = GitHub Desktop.
+static FAMILY: AtomicU8 = AtomicU8::new(0);
 /// The RESOLVED appearance every token below reads. Defaults to dark so the
 /// first frame — drawn before any window exists to ask — is not a white flash.
 static DARK: AtomicBool = AtomicBool::new(true);
@@ -98,6 +137,23 @@ pub fn appearance() -> Appearance {
 
 pub fn is_dark() -> bool {
     DARK.load(Ordering::Relaxed)
+}
+
+pub fn theme_family() -> ThemeFamily {
+    match FAMILY.load(Ordering::Relaxed) {
+        1 => ThemeFamily::GitHubDesktop,
+        _ => ThemeFamily::Zed,
+    }
+}
+
+pub fn set_theme_family(family: ThemeFamily) {
+    FAMILY.store(
+        match family {
+            ThemeFamily::Zed => 0,
+            ThemeFamily::GitHubDesktop => 1,
+        },
+        Ordering::Relaxed,
+    );
 }
 
 /// Record the preference without resolving it. Call [`resolve`] afterwards.
@@ -135,63 +191,101 @@ fn pick(dark: u32, light: u32) -> Hsla {
     gpui::rgb(if is_dark() { dark } else { light }).into()
 }
 
+#[inline]
+fn is_github_desktop() -> bool {
+    theme_family() == ThemeFamily::GitHubDesktop
+}
+
+/// Pick a token's value per family *and* arm. Tokens whose two families share
+/// a value stay on [`pick`].
+#[inline]
+fn pick_family(zed_dark: u32, zed_light: u32, gd_dark: u32, gd_light: u32) -> Hsla {
+    if is_github_desktop() {
+        pick(gd_dark, gd_light)
+    } else {
+        pick(zed_dark, zed_light)
+    }
+}
+
 // ---------------------------------------------------------------------------
-// Colors — Zed One Dark (deepened) / Zed One Light
+// Colors — Zed One Dark (deepened) / Zed One Light, and GitHub Desktop
 //
-// Surfaces are a darkened derivation: stock One Dark bottoms out at #282c33,
-// a fairly light "dark", so the ramp here sits about two stops below it. The
+// The first three values on every family-dependent token are the Zed arm;
+// the last two are GitHub Desktop's, transcribed from its SCSS. Surfaces for
+// Zed are a darkened derivation: stock One Dark bottoms out at #282c33, a
+// fairly light "dark", so the ramp here sits about two stops below it. The
 // HUES — created / modified / deleted / player and the syntax set — are Zed's
 // literal values in both arms.
 //
 // Note the inversion in `bg` vs `panel_bg`: in dark the diff surface is the
 // DARKEST thing on screen and the chrome sits above it; in light it is the
 // BRIGHTEST. Depth means "furthest from the chrome", not "darker than it".
+// GitHub Desktop's dark arm does NOT invert that way: its body is $gray-900
+// and the box chrome is darken($gray-900, 3%), i.e. darker than the body.
 // ---------------------------------------------------------------------------
 
 // Core surfaces
 pub fn bg() -> Hsla {
-    pick(0x0e1013, 0xffffff) // buffer: the diff, the reading surface
+    // buffer: the diff, the reading surface. GitHub Desktop's dark body is
+    // $gray-900 (#24292e), with the darker box surfaces layered on top.
+    pick_family(0x0e1013, 0xffffff, 0x24292e, 0xffffff)
 }
 
 pub fn panel_bg() -> Hsla {
-    pick(0x15171b, 0xf2f2f3) // chrome: sidebar, dialogs, status bar
+    // chrome: sidebar, dialogs, status bar. GitHub Desktop's dialogs and
+    // sidebar use --background-color, not --box-background-color; that
+    // distinction is why the sidebar should match `bg()` in that family.
+    pick_family(0x15171b, 0xf2f2f3, 0x24292e, 0xffffff)
 }
 
 pub fn surface_bg() -> Hsla {
-    pick(0x1a1d22, 0xeaeaeb) // raised control: inputs, buttons, hunk headers
+    // raised control: inputs, buttons, hunk headers. GitHub Desktop's
+    // --secondary-button-background is $gray-800 dark, $gray-100 light.
+    pick_family(0x1a1d22, 0xeaeaeb, 0x2f363d, 0xf6f8fa)
 }
 
 pub fn surface_bg_alt() -> Hsla {
-    pick(0x262a31, 0xdfdfe0) // raised border / pressed
+    // raised border / pressed. GitHub Desktop's selected box is $gray-700
+    // dark and #ebeef1 light; the pressed surface steps one further.
+    pick_family(0x262a31, 0xdfdfe0, 0x444d56, 0xe1e4e8)
 }
 
 pub fn surface_bg_muted() -> Hsla {
-    pick(0x0a0c0f, 0xf7f7f8) // recessed
+    // recessed. GitHub Desktop's --box-alt-background-color: #2b3137 dark /
+    // #f6f8fa light. This is the fill behind the changes-list header, the
+    // commit form, and other alternate panels.
+    pick_family(0x0a0c0f, 0xf7f7f8, 0x2b3137, 0xf6f8fa)
 }
 
 // Borders
 pub fn border() -> Hsla {
-    pick(0x2a2f37, 0xc9c9ca)
+    // GitHub Desktop's --box-border-color: #141414 dark / $gray-200 light.
+    pick_family(0x2a2f37, 0xc9c9ca, 0x141414, 0xe1e4e8)
 }
 
 // Text
 pub fn text_main() -> Hsla {
-    pick(0xd3d7de, 0x383a41)
+    // GitHub Desktop: $gray-100 dark / $gray-900 light.
+    pick_family(0xd3d7de, 0x383a41, 0xf6f8fa, 0x24292e)
 }
 
 pub fn text_muted() -> Hsla {
-    pick(0x868d99, 0x6b6d76)
+    // GitHub Desktop's --text-secondary-color: $gray-400 dark / $gray-500
+    // light.
+    pick_family(0x868d99, 0x6b6d76, 0x959da5, 0x6a737d)
 }
 
 // Accent — Zed's player[0]. The light value is NOT the dark one: #74ade8
 // measures about 1.9:1 on white, so light darkens to a One Light blue.
+// GitHub Desktop's --focus-color is $blue (#0366d6) in both arms.
 pub fn accent() -> Hsla {
-    pick(0x74ade8, 0x4257c9)
+    pick_family(0x74ade8, 0x4257c9, 0x0366d6, 0x0366d6)
 }
 
 #[allow(dead_code)]
 pub fn accent_muted() -> Hsla {
-    pick(0x5b93cc, 0x35489f)
+    // GitHub Desktop's pressed blue: $blue-600.
+    pick_family(0x5b93cc, 0x35489f, 0x005cc5, 0x005cc5)
 }
 
 /// Same blue as a selected History row ([`list_selected_active_bg`]), not
@@ -208,28 +302,35 @@ pub fn checkbox_selected_fg() -> Hsla {
 }
 
 pub fn text_selection_bg() -> Hsla {
-    pick(0x2f4c6b, 0xd8deef)
+    // GitHub Desktop has no explicit input-selection variable; this reuses its
+    // deep blue / light blue pair rather than inventing a hue.
+    pick_family(0x2f4c6b, 0xd8deef, 0x032f62, 0xdbedff)
 }
 
 // Status — Zed's created / modified / deleted, re-picked for white in light.
+// GitHub Desktop's --color-new/-modified/-deleted.
 pub fn success() -> Hsla {
-    pick(0xa1c181, 0x3f8a3a)
+    pick_family(0xa1c181, 0x3f8a3a, 0x28a745, 0x22863a)
 }
 
 pub fn warning() -> Hsla {
-    pick(0xdec184, 0xb07a08)
+    // GitHub Desktop: $yellow-700 dark / darken($yellow-700, 10%) light.
+    pick_family(0xdec184, 0xb07a08, 0xdbab09, 0xaa8507)
 }
 
 pub fn warning_bg() -> Hsla {
-    pick(0x2a2415, 0xfbf3df)
+    // GitHub Desktop's --banner-warning-background.
+    pick_family(0x2a2415, 0xfbf3df, 0x272216, 0xfffbdd)
 }
 
 pub fn danger() -> Hsla {
-    pick(0xd07277, 0xc0392e)
+    // GitHub Desktop: $red-500 dark / $red-600 light.
+    pick_family(0xd07277, 0xc0392e, 0xd73a49, 0xcb2431)
 }
 
 pub fn danger_hover() -> Hsla {
-    pick(0xdc8a8e, 0xa82f26)
+    // GitHub Desktop: lighten($red-500, 5%) / darken($red-600, 5%).
+    pick_family(0xdc8a8e, 0xa82f26, 0xdb4f5d, 0xb5202c)
 }
 
 // ---------------------------------------------------------------------------
@@ -323,7 +424,11 @@ pub fn diff_del_gutter_bg() -> Hsla {
 /// Deleted-line text. `$red-100` in dark, plain body text in light — matching
 /// `--diff-delete-text-color`, which is tinted in the dark theme only.
 pub fn diff_del_fg() -> Hsla {
-    pick(0xffdce0, 0x383a41)
+    if is_dark() {
+        gpui::rgb(0xffdce0).into()
+    } else {
+        text_main()
+    }
 }
 
 // darken($gray-900, 3%) / $blue-000. GitHub tints the hunk header BLUE in
@@ -333,7 +438,8 @@ pub fn diff_hunk_bg() -> Hsla {
 }
 
 pub fn diff_hunk_fg() -> Hsla {
-    pick(0x868d99, 0x586069) // --diff-hunk-text-color
+    // --diff-hunk-text-color: text-secondary dark, $gray-600 light.
+    pick_family(0x868d99, 0x586069, 0x959da5, 0x586069)
 }
 
 // darken($gray-900, 3%) / the plain background
@@ -367,12 +473,15 @@ pub fn diff_selected_bg() -> Hsla {
 /// Only the gutter is clickable, so this is what tells the user which part of
 /// the row acts.
 pub fn diff_hover_bg() -> Hsla {
-    pick(0x0366d6, 0xc8e1ff)
+    // --diff-hover-background-color: $blue-500 dark / $blue-300 light. The
+    // Zed arm keeps the value it shipped with.
+    pick_family(0x0366d6, 0xc8e1ff, 0x0366d6, 0x79b8ff)
 }
 
 /// Text on a selected line-number cell, knocked out of the blue fill.
 pub fn diff_selected_fg() -> Hsla {
-    pick(0xd3d7de, 0xffffff)
+    // --diff-selected-text-color: var(--text-color) dark, the background light.
+    pick_family(0xd3d7de, 0xffffff, 0xf6f8fa, 0xffffff)
 }
 
 // ---------------------------------------------------------------------------
@@ -380,11 +489,14 @@ pub fn diff_selected_fg() -> Hsla {
 // ---------------------------------------------------------------------------
 
 pub fn hover_bg() -> Hsla {
-    pick(0x22262d, 0xe6e6e8) // element.hover
+    // element.hover; GitHub Desktop's --box-hover-background-color.
+    pick_family(0x22262d, 0xe6e6e8, 0x2f363d, 0xf6f8fa)
 }
 
 pub fn list_hover_bg() -> Hsla {
-    pick(0x262a31, 0xe0e0e3) // rows sit on panel_bg, so one step further
+    // rows sit on panel_bg, so one step further. GitHub Desktop's
+    // --list-item-hover-background-color.
+    pick_family(0x262a31, 0xe0e0e3, 0x2f363d, 0xf6f8fa)
 }
 
 /// The fill for a selected list row — Zed's `element.selected`.
@@ -395,7 +507,9 @@ pub fn list_hover_bg() -> Hsla {
 /// when every list has one selected at all times. The whole point of a row
 /// being selected is "this is the one you are looking at", not "look here".
 pub fn selected_bg() -> Hsla {
-    pick(0x2b3039, 0xd8deef)
+    // GitHub Desktop's --box-selected-background-color: $gray-700 dark,
+    // #ebeef1 light.
+    pick_family(0x2b3039, 0xd8deef, 0x444d56, 0xebeef1)
 }
 
 /// Dropdown and popover panels — one step above [`surface_bg`].
@@ -403,7 +517,14 @@ pub fn selected_bg() -> Hsla {
 /// Overlays float above content that already sits on `surface_bg`, so sharing
 /// that value flattens the two together and the panel loses its edge.
 pub fn overlay_bg() -> Hsla {
-    pick(0x1c1f25, 0xffffff)
+    // GitHub Desktop's popup surface is --box-alt-background-color: #2b3137
+    // dark / #f6f8fa light.
+    pick_family(0x1c1f25, 0xffffff, 0x2b3137, 0xf6f8fa)
+}
+
+/// GitHub Desktop's foldout scrim: 40% black in the light arm, 50% in dark.
+pub fn toolbar_overlay_scrim() -> Hsla {
+    gpui::hsla(0.0, 0.0, 0.0, if is_dark() { 0.5 } else { 0.4 })
 }
 
 // ---------------------------------------------------------------------------
@@ -419,27 +540,34 @@ pub fn overlay_bg() -> Hsla {
 // ---------------------------------------------------------------------------
 
 pub fn syntax_keyword() -> Hsla {
-    pick(0xb477cf, 0xa626a4)
+    // GitHub Desktop's --syntax-keyword-color (dark $red-300, light #d73a49).
+    pick_family(0xb477cf, 0xa626a4, 0xf97583, 0xd73a49)
 }
 
 pub fn syntax_function() -> Hsla {
-    pick(0x73ade9, 0x3f72e0)
+    // --syntax-qualifier-color: the purple GitHub uses for qualified names
+    // (dark $purple-300, light #6f42c1).
+    pick_family(0x73ade9, 0x3f72e0, 0xb392f0, 0x6f42c1)
 }
 
 pub fn syntax_string() -> Hsla {
-    pick(0xa1c181, 0x3f8a3a)
+    // --syntax-string-color (dark $orange-300, light $blue-800).
+    pick_family(0xa1c181, 0x3f8a3a, 0xffab70, 0x032f62)
 }
 
 pub fn syntax_type() -> Hsla {
-    pick(0x6eb4bf, 0xb07a08)
+    // --syntax-type-color (dark $red-300, light #d73a49).
+    pick_family(0x6eb4bf, 0xb07a08, 0xf97583, 0xd73a49)
 }
 
 pub fn syntax_comment() -> Hsla {
-    pick(0x5d636f, 0x9a9ca3)
+    // --syntax-comment-color: $gray-400 dark / $gray-500 light.
+    pick_family(0x5d636f, 0x9a9ca3, 0x959da5, 0x6a737d)
 }
 
 pub fn syntax_number() -> Hsla {
-    pick(0xbf956a, 0x8a5a00)
+    // --syntax-atom-color: $blue-300 dark / $blue-600 light.
+    pick_family(0xbf956a, 0x8a5a00, 0x79b8ff, 0x005cc5)
 }
 
 /// Same blue as a selected History row ([`list_selected_active_bg`]), not
@@ -451,7 +579,8 @@ pub fn commit_button_bg() -> Hsla {
 
 /// A touch lighter than [`commit_button_bg`], same hue family.
 pub fn commit_button_hover_bg() -> Hsla {
-    pick(0x2882e6, 0x2882e6)
+    // GitHub Desktop's --button-hover-background: lighten($blue, 5%).
+    pick_family(0x2882e6, 0x2882e6, 0x0372ef, 0x0372ef)
 }
 
 /// Text and glyphs knocked out of an `accent()` fill.
@@ -461,7 +590,8 @@ pub fn commit_button_hover_bg() -> Hsla {
 /// light arm's accent is dark and needs white. A literal `gpui::white()` on a
 /// selected row is therefore a bug in dark mode, not just in light.
 pub fn on_accent() -> Hsla {
-    pick(0x0e1013, 0xffffff)
+    // GitHub Desktop's button text is white in both arms.
+    pick_family(0x0e1013, 0xffffff, 0xffffff, 0xffffff)
 }
 
 /// The commit CTA's label, knocked out of [`commit_button_bg`]. White in
@@ -481,15 +611,17 @@ pub fn commit_button_text() -> Hsla {
 /// white sits legibly. It stays inside the accent family, so it still reads
 /// as the app's call-to-action colour.
 pub fn update_button_bg() -> Hsla {
-    pick(0x4257c9, 0x4257c9)
+    pick_family(0x4257c9, 0x4257c9, 0x0366d6, 0x0366d6)
 }
 
 pub fn update_button_hover_bg() -> Hsla {
-    pick(0x3a4eb8, 0x3a4eb8)
+    pick_family(0x3a4eb8, 0x3a4eb8, 0x0372ef, 0x0372ef)
 }
 
 pub fn line_num_color() -> Hsla {
-    pick(0x59606b, 0x9a9ca3)
+    // GitHub Desktop's --diff-line-number-color: text-secondary dark,
+    // $gray-700 light.
+    pick_family(0x59606b, 0x9a9ca3, 0x959da5, 0x444d56)
 }
 
 // ---------------------------------------------------------------------------
@@ -497,32 +629,160 @@ pub fn line_num_color() -> Hsla {
 // ---------------------------------------------------------------------------
 
 pub fn toolbar_bg() -> Hsla {
-    panel_bg()
+    // GitHub Desktop's light toolbar is dark ($gray-900); its dark toolbar is
+    // darken($gray-900, 3%). Zed's toolbar shares the chrome surface.
+    if is_github_desktop() {
+        pick(0x1d2125, 0x24292e)
+    } else {
+        panel_bg()
+    }
+}
+
+/// Foreground for toolbar content that is *not* open.
+///
+/// In Zed this is [`text_main`]. In GitHub Desktop the toolbar stays dark in
+/// both arms, so its text stays light in both arms too.
+pub fn toolbar_text() -> Hsla {
+    pick_family(0xd3d7de, 0x383a41, 0xf6f8fa, 0xffffff)
+}
+
+pub fn toolbar_text_muted() -> Hsla {
+    pick_family(0x868d99, 0x6b6d76, 0x959da5, 0xd1d5da)
 }
 
 pub fn toolbar_button_border() -> Hsla {
-    pick(0x1e2128, 0xdfdfe0) // border.variant
+    pick_family(0x1e2128, 0xdfdfe0, 0x141414, 0xe1e4e8) // border.variant
+}
+
+/// Divider/edge inside the toolbar itself.
+///
+/// GitHub Desktop's --toolbar-border-color equals the toolbar background in
+/// light, so its sections read as one slab rather than boxed cells.
+pub fn toolbar_border() -> Hsla {
+    pick_family(0x1e2128, 0xdfdfe0, 0x141414, 0x24292e)
+}
+
+/// The rule under the window title bar, separating it from the toolbar.
+///
+/// GitHub Desktop colors it with the toolbar palette; Zed keeps its own
+/// hairline border so this row stays unchanged there.
+pub fn titlebar_border() -> Hsla {
+    if is_github_desktop() {
+        // GitHub Desktop's Windows title bar has a 1px black bottom rule.
+        pick(0x000000, 0x000000)
+    } else {
+        border()
+    }
+}
+
+/// The window title-bar surface.
+///
+/// GitHub Desktop keeps its title bar at `$gray-900` (#24292e) in **both**
+/// arms; only the toolbar beneath it changes shade. Zed's title bar is its
+/// normal chrome surface.
+pub fn titlebar_bg() -> Hsla {
+    if is_github_desktop() {
+        pick(0x24292e, 0x24292e)
+    } else {
+        panel_bg()
+    }
+}
+
+/// Sidebar body. GitHub Desktop lets the sidebar inherit
+/// `--background-color` instead of painting it with the box surface.
+pub fn sidebar_bg() -> Hsla {
+    if is_github_desktop() {
+        bg()
+    } else {
+        panel_bg()
+    }
+}
+
+/// A header row inside the sidebar (`Changes list`, `Select branch…`).
+pub fn sidebar_header_bg() -> Hsla {
+    if is_github_desktop() {
+        // --box-alt-background-color.
+        pick(0x2b3137, 0xf6f8fa)
+    } else {
+        surface_bg()
+    }
+}
+
+/// The commit-message form at the bottom of the sidebar.
+pub fn commit_form_bg() -> Hsla {
+    if is_github_desktop() {
+        // --box-alt-background-color.
+        pick(0x2b3137, 0xf6f8fa)
+    } else {
+        panel_bg()
+    }
+}
+
+/// Text-entry surface inside a form or filter bar.
+///
+/// GitHub Desktop's `.fancy-text-box-component` uses
+/// `--box-background-color`, which is darker than the surrounding
+/// `--background-color` in its dark arm and white in its light arm.
+pub fn input_bg() -> Hsla {
+    if is_github_desktop() {
+        pick(0x1d2125, 0xffffff)
+    } else {
+        bg()
+    }
 }
 
 pub fn toolbar_hover_bg() -> Hsla {
-    hover_bg()
+    // GitHub Desktop's --toolbar-button-hover-background-color is $gray-800
+    // in both arms: light-theme hover happens on the dark toolbar.
+    if is_github_desktop() {
+        pick(0x2f363d, 0x2f363d)
+    } else {
+        hover_bg()
+    }
 }
 
 pub fn toolbar_badge_bg() -> Hsla {
-    pick(0x2b3039, 0xdfdfe0)
+    pick_family(0x2b3039, 0xdfdfe0, 0x444d56, 0x586069)
 }
 
 // Push suggestion card
 pub fn push_card_bg() -> Hsla {
-    pick(0x17232e, 0xe8edfa)
+    // GitHub Desktop's --primary-suggested-action-background.
+    pick_family(0x17232e, 0xe8edfa, 0x05264c, 0xf1f8ff)
 }
 
 pub fn push_card_border() -> Hsla {
-    accent()
+    // GitHub Desktop's --primary-suggested-action-border-color.
+    if is_github_desktop() {
+        pick(0x044289, 0xc8e1ff)
+    } else {
+        accent()
+    }
 }
 
 pub fn push_card_text() -> Hsla {
-    pick(0x9fc4e4, 0x3a4b8f)
+    pick_family(0x9fc4e4, 0x3a4b8f, 0xf6f8fa, 0x24292e)
+}
+
+/// The seven colors a Settings appearance card's miniature window needs:
+/// shell, body/sidebar, muted bars, accent, added, deleted, text.
+///
+/// The cards must keep depicting one arm while the app is in the other, so
+/// they cannot read the live tokens — this is why the preview lives here in
+/// the token file instead of as literals in the settings modal.
+pub fn preview_swatch(dark: bool) -> [Hsla; 7] {
+    let values: [u32; 7] = if is_github_desktop() {
+        if dark {
+            [0x1d2125, 0x24292e, 0x959da5, 0x0366d6, 0x28a745, 0xd73a49, 0xf6f8fa]
+        } else {
+            [0x24292e, 0xffffff, 0x6a737d, 0x0366d6, 0x22863a, 0xcb2431, 0x24292e]
+        }
+    } else if dark {
+        [0x1a1d22, 0x0e1013, 0x868d99, 0x74ade8, 0xa1c181, 0xd07277, 0xd3d7de]
+    } else {
+        [0xeaeaeb, 0xffffff, 0x6b6d76, 0x4257c9, 0x3f8a3a, 0xc0392e, 0x383a41]
+    };
+    values.map(|value| gpui::rgb(value).into())
 }
 // ---------------------------------------------------------------------------
 // Color utilities
